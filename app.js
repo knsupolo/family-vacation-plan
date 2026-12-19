@@ -1,5 +1,7 @@
 "use strict";
-/* 우리 가족 방학 계획표 - 가족용 링크 버전 */
+/* 우리 가족 방학 계획표 - 가족용 링크 버전
+ * 역할: 방학 기간 일정·계획표·퀘스트·달러 관리 앱.
+ * 학기 중 포함 일상 스케줄·준비물·전화/문자는 가족 대시보드 담당. */
 
 const MEMBERS = [
   { id: "dad",  name: "아빠", tag: "대표 · 부모", face: "아", color: "#1cb0f6", parent: true },
@@ -44,7 +46,9 @@ function defaultState() {
   });
   return {
     members, vacation, timetable,
-    events: [],          // {id,date,title,memberId}
+    events: [],          // {id,date,title,memberIds[],start,end,allDay,place,note,
+                         //  repeat:{type,weekdays,until},exceptions[],source,gcalId}
+                         //  (구버전 {memberId} 일정도 그대로 표시됨)
     checks: {},          // "날짜|멤버|시간표id" -> true
     evaluations: {},     // "날짜|아이" -> {grade,by,dollars}
     coupons: [],         // {id,itemId,title,owners:[],used:{},date}
@@ -67,6 +71,7 @@ const LS = {
   del(k) { try { localStorage.removeItem(k); } catch (e) {} }
 };
 function getApiUrl() {
+  if (typeof location === "undefined") return "";
   const q = new URLSearchParams(location.search).get("api");
   if (q) { LS.set("fvp_api", q); return q; }
   return LS.get("fvp_api") || (window.APP_CONFIG && window.APP_CONFIG.apiUrl) || "";
@@ -96,6 +101,103 @@ function addDays(dateStr, n) {
 }
 function daysBetween(a, b) {
   return Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / 86400000);
+}
+
+/* ---------------- 일정 모델 (반복 확장, 구버전 호환) ---------------- */
+// 참여자: 신버전 memberIds[] / 구버전 memberId("all" 또는 멤버 id)
+function eventMemberIds(ev) {
+  if (Array.isArray(ev.memberIds) && ev.memberIds.length) {
+    return ev.memberIds.filter(id => memberOf(id));
+  }
+  if (ev.memberId === "all") return MEMBERS.map(m => m.id);
+  if (ev.memberId && memberOf(ev.memberId)) return [ev.memberId];
+  return [];
+}
+function eventMemberLabel(ev) {
+  const ids = eventMemberIds(ev);
+  if (ids.length === MEMBERS.length) return "가족 모두";
+  return ids.map(id => memberOf(id).name).join(", ") || "가족";
+}
+function isRecurring(ev) {
+  return !!(ev.repeat && ev.repeat.type && ev.repeat.type !== "none");
+}
+// 반복 종료일: until 없으면 방학 종료일(가장 늦은 값), 그것도 없으면 시작+1년
+function vacationCap() {
+  const ends = MEMBERS.map(m => state.vacation[m.id] && state.vacation[m.id].end)
+    .filter(Boolean).sort();
+  return ends.length ? ends[ends.length - 1] : "";
+}
+function repeatUntil(ev, cap) {
+  if (ev.repeat && ev.repeat.until) return ev.repeat.until;
+  const c = cap !== undefined ? cap : vacationCap();
+  if (c && c >= ev.date) return c;
+  return addDays(ev.date, 365);
+}
+function eventOccursOn(ev, ds, cap) {
+  if (!ev || !ev.date || ds < ev.date) return false;
+  if (Array.isArray(ev.exceptions) && ev.exceptions.includes(ds)) return false;
+  if (!isRecurring(ev)) return ds === ev.date;
+  if (ds > repeatUntil(ev, cap)) return false;
+  const type = ev.repeat.type;
+  if (type === "daily") return true;
+  const dow = new Date(ds + "T00:00:00").getDay();
+  if (type === "weekly") {
+    const days = (Array.isArray(ev.repeat.weekdays) && ev.repeat.weekdays.length)
+      ? ev.repeat.weekdays
+      : [new Date(ev.date + "T00:00:00").getDay()];
+    return days.includes(dow);
+  }
+  if (type === "monthly") {
+    // 시작일과 같은 날짜에 반복 (31일 시작이면 31일 없는 달은 건너뜀)
+    return Number(ds.slice(8, 10)) === Number(ev.date.slice(8, 10));
+  }
+  return ds === ev.date;
+}
+// 해당 날짜에 발생하는 일정 목록 (반복 펼침, 종일 먼저·시작 시간순)
+function eventsOn(ds, events, cap) {
+  const list = (events || state.events)
+    .filter(ev => eventOccursOn(ev, ds, cap))
+    .map(ev => Object.assign({}, ev, {
+      occurrenceDate: ds,
+      recurring: isRecurring(ev)
+    }));
+  return list.sort((a, b) => {
+    const aAll = a.allDay || !a.start, bAll = b.allDay || !b.start;
+    if (aAll !== bAll) return aAll ? -1 : 1;
+    const t = String(a.start || "").localeCompare(String(b.start || ""));
+    return t !== 0 ? t : String(a.title).localeCompare(String(b.title));
+  });
+}
+// 중복 경고용: 같은 날짜에 제목·시간이 같고 참여자가 겹치는 일정
+function findDuplicateEvents(candidate, events, excludeId, cap) {
+  const title = String(candidate.title || "").trim().toLowerCase();
+  const candIds = eventMemberIds(candidate);
+  return eventsOn(candidate.date, events, cap).filter(ev => {
+    if (excludeId && ev.id === excludeId) return false;
+    if (String(ev.title || "").trim().toLowerCase() !== title) return false;
+    const sameTime = (!!ev.allDay || !ev.start) === (!!candidate.allDay || !candidate.start) &&
+      String(ev.start || "") === String(candidate.start || "") &&
+      String(ev.end || "") === String(candidate.end || "");
+    if (!sameTime) return false;
+    const ids = eventMemberIds(ev);
+    return !candIds.length || !ids.length || candIds.some(id => ids.includes(id));
+  });
+}
+function eventTimeLabel(ev) {
+  if (ev.allDay || !ev.start) return "종일";
+  return ev.end ? ev.start + "~" + ev.end : ev.start;
+}
+function repeatLabel(ev) {
+  if (!isRecurring(ev)) return "";
+  const t = ev.repeat.type;
+  if (t === "daily") return "매일 반복";
+  if (t === "weekly") {
+    const days = (ev.repeat.weekdays || []).slice().sort()
+      .map(d => DOW[d]).join("·");
+    return "매주 " + (days || DOW[new Date(ev.date + "T00:00:00").getDay()]) + "요일 반복";
+  }
+  if (t === "monthly") return "매월 " + Number(ev.date.slice(8, 10)) + "일 반복";
+  return "";
 }
 async function sha256(text) {
   if (window.crypto && crypto.subtle) {
@@ -218,7 +320,9 @@ async function saveToServer() {
     }
   }
 }
-window.addEventListener("online", () => { if (dirty) saveToServer(); });
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => { if (dirty) saveToServer(); });
+}
 
 function normalizeState(s) {
   const base = defaultState();
@@ -365,6 +469,17 @@ function viewEnterCode() {
     <button class="btn" id="doEnterCode">들어가기</button>
   </div>`;
 }
+
+const DASHBOARD_URL = "https://knsupolo.github.io/family-dashboard/";
+function roleBannerHtml() {
+  return `<div class="role-banner">
+    <div class="role-title">🌴 방학 일정 관리</div>
+    <div class="role-desc">이 앱은 방학 기간 일정·계획표·퀘스트·달러용이에요.
+      학기 중 일상 스케줄·준비물·엄마아빠 전화/문자는 가족 대시보드에서 해요.</div>
+    <a class="btn ghost small" href="${DASHBOARD_URL}" target="_blank" rel="noopener">🏠 가족 대시보드 열기</a>
+  </div>`;
+}
+
 function viewProfiles() {
   const cards = MEMBERS.map(m => `
     <div class="profile" data-profile="${m.id}">
@@ -376,6 +491,7 @@ function viewProfiles() {
   return `
   <h1>🌴 우리 가족 방학 계획표</h1>
   <p class="sub">누구세요? 자기 프로필을 눌러 주세요.</p>
+  ${roleBannerHtml()}
   ${syncHtml()}
   <button class="btn blue" id="shareBtn">📤 가족에게 공유하기</button>
   <p class="muted" style="text-align:center">링크를 받은 가족은 자기 폰에서 각자 일정을 입력할 수 있어요.<br>(가족 코드는 링크에 들어 있지 않으니 따로 알려주세요)</p>
@@ -447,6 +563,7 @@ function viewApp() {
     ${KIDS.includes(me) ? `<div class="balance">💵 ${fmt$(state.members[me].balance)}</div>` : ""}
     <button class="btn ghost small" id="logout">프로필 바꾸기</button>
   </div>
+  ${roleBannerHtml()}
   ${syncHtml()}
   ${body}
   <nav class="tabs">${tabs.map(t =>
@@ -524,15 +641,181 @@ function viewToday() {
          : "아직 평가 전이에요. 퀘스트를 열심히 해 보세요!"}</p></div>`;
   }
 
-  // 오늘 가족 일정
-  const todays = state.events.filter(e => e.date === today);
+  // 오늘 가족 일정 (반복 일정 포함)
+  const todays = eventsOn(today);
   if (todays.length) {
-    html += `<div class="card"><h3>오늘 가족 일정</h3>` + todays.map(e =>
-      `<div class="item"><div class="grow"><div class="title">${esc(e.title)}</div>
-       <div class="meta">${e.memberId === "all" ? "가족 모두" : memberOf(e.memberId).name}</div></div></div>`
-    ).join("") + `</div>`;
+    html += `<div class="card"><h3>오늘 방학 일정</h3>` +
+      todays.map(e => eventCardHtml(e, false)).join("") + `</div>`;
   }
   return html;
+}
+
+/* ---------------- 달력 / 일정 등록 ---------------- */
+let evForm = null;   // 열려 있는 일정 폼 값
+let evScope = null;  // 반복 일정 수정/삭제 범위 선택 {action,id,date}
+let gcal = { open: false, loading: false, calendars: null, checked: {},
+             from: "", to: "", members: null, msg: "" };
+
+function canEditEvent(ev) {
+  return isParent(me) || eventMemberIds(ev).includes(me) || ev.memberId === me;
+}
+function memberDotsHtml(ev) {
+  return `<span class="member-dots">` + eventMemberIds(ev).map(id =>
+    `<span class="dot" style="background:${memberOf(id).color}"></span>`).join("") + `</span>`;
+}
+function eventCardHtml(e, withActions) {
+  const meta = [eventMemberLabel(e), e.place ? "📍 " + e.place : "",
+    repeatLabel(e), e.source === "gcal" ? "구글캘린더" : ""]
+    .filter(Boolean).join(" · ");
+  return `<div class="event-card">
+    <div class="time">${esc(eventTimeLabel(e))}</div>
+    <div class="grow">
+      <div class="title">${memberDotsHtml(e)}${esc(e.title)}
+        ${e.recurring ? `<span class="badge blue">반복</span>` : ""}
+        ${e.source === "gcal" ? `<span class="badge green">G</span>` : ""}</div>
+      <div class="meta">${esc(meta)}</div>
+      ${e.note ? `<div class="meta">${esc(e.note)}</div>` : ""}
+    </div>
+    ${withActions && canEditEvent(e) ? `<div class="actions">
+      <button class="btn ghost small" data-edit-event="${e.id}|${e.occurrenceDate}">수정</button>
+      <button class="btn ghost small" data-copy-event="${e.id}|${e.occurrenceDate}">복제</button>
+      <button class="btn ghost red small" data-del-event="${e.id}|${e.occurrenceDate}">삭제</button>
+    </div>` : ""}
+  </div>`;
+}
+function blankEvForm(date) {
+  return { id: null, editMode: null, occurrenceDate: date, title: "", date,
+    memberIds: [me], start: "", end: "", allDay: true, place: "", note: "",
+    repeatType: "none", weekdays: [new Date(date + "T00:00:00").getDay()],
+    until: "" };
+}
+function evFormFromEvent(ev, occurrenceDate, opts) {
+  opts = opts || {};
+  return {
+    id: opts.asNew ? null : ev.id,
+    editMode: opts.editMode || null,
+    occurrenceDate,
+    title: ev.title || "",
+    date: opts.asNew || opts.editMode === "single" ? occurrenceDate : ev.date,
+    memberIds: eventMemberIds(ev).length ? eventMemberIds(ev) : [me],
+    start: ev.start || "", end: ev.end || "",
+    allDay: !!ev.allDay || !ev.start,
+    place: ev.place || "", note: ev.note || "",
+    repeatType: opts.asNew || opts.editMode === "single"
+      ? "none" : ((ev.repeat && ev.repeat.type) || "none"),
+    weekdays: (ev.repeat && Array.isArray(ev.repeat.weekdays) && ev.repeat.weekdays.length)
+      ? ev.repeat.weekdays.slice()
+      : [new Date(ev.date + "T00:00:00").getDay()],
+    until: (ev.repeat && ev.repeat.until) || ""
+  };
+}
+function evFormHtml() {
+  if (!evForm) {
+    return `<button class="btn" id="openEvForm">＋ ${calSelected} 일정 추가하기</button>`;
+  }
+  const f = evForm;
+  const heading = f.id
+    ? (f.editMode === "single" ? "이 일정만 수정" : "일정 수정")
+    : "새 일정 등록";
+  return `<div class="ev-form">
+    <h3>${heading}</h3>
+    <label>제목</label>
+    <input id="evfTitle" placeholder="예: 스키장 가기, 학원 보강" value="${esc(f.title)}">
+    <label>참여자 (여러 명 선택 가능)</label>
+    <div class="chips">
+      <button class="chip ${f.memberIds.length === MEMBERS.length ? "on" : ""}" data-evf-all>가족 전원</button>
+      ${MEMBERS.map(m => `<button class="chip ${f.memberIds.includes(m.id) ? "on" : ""}"
+        data-evf-member="${m.id}">${m.name}</button>`).join("")}
+    </div>
+    <label>날짜</label>
+    <input type="date" id="evfDate" value="${f.date}">
+    <label>시간</label>
+    <div class="chips">
+      <button class="chip ${f.allDay ? "on" : ""}" data-evf-allday>종일</button>
+    </div>
+    ${f.allDay ? "" : `<div class="row">
+      <input type="time" id="evfStart" value="${f.start}">
+      <span style="flex:none">~</span>
+      <input type="time" id="evfEnd" value="${f.end}">
+    </div>`}
+    <label>장소</label>
+    <input id="evfPlace" placeholder="예: 비발디파크" value="${esc(f.place)}">
+    <label>메모</label>
+    <textarea id="evfNote" placeholder="준비물 등">${esc(f.note)}</textarea>
+    <label>반복</label>
+    <select id="evfRepeat">
+      <option value="none" ${f.repeatType === "none" ? "selected" : ""}>반복 없음</option>
+      <option value="daily" ${f.repeatType === "daily" ? "selected" : ""}>매일</option>
+      <option value="weekly" ${f.repeatType === "weekly" ? "selected" : ""}>매주 (요일 선택)</option>
+      <option value="monthly" ${f.repeatType === "monthly" ? "selected" : ""}>매월 같은 날짜</option>
+    </select>
+    ${f.repeatType === "weekly" ? `<div class="chips">${DOW.map((d, i) =>
+      `<button class="chip ${f.weekdays.includes(i) ? "on" : ""}" data-evf-dow="${i}">${d}요일</button>`).join("")}
+    </div>` : ""}
+    ${f.repeatType !== "none" ? `<label>반복 종료일 (비우면 방학 끝까지)</label>
+      <input type="date" id="evfUntil" value="${f.until}">` : ""}
+    <button class="btn" id="saveEvForm">${f.id ? "수정 저장하기" : "일정 등록하기"}</button>
+    <button class="btn ghost" id="cancelEvForm">취소</button>
+  </div>`;
+}
+function readEvForm() {
+  if (!evForm) return;
+  const v = id => { const el = $(id); return el ? el.value : null; };
+  if (v("#evfTitle") !== null) evForm.title = v("#evfTitle");
+  if (v("#evfDate")) evForm.date = v("#evfDate");
+  if (v("#evfStart") !== null) evForm.start = v("#evfStart");
+  if (v("#evfEnd") !== null) evForm.end = v("#evfEnd");
+  if (v("#evfPlace") !== null) evForm.place = v("#evfPlace");
+  if (v("#evfNote") !== null) evForm.note = v("#evfNote");
+  if (v("#evfRepeat") !== null) evForm.repeatType = v("#evfRepeat");
+  if (v("#evfUntil") !== null) evForm.until = v("#evfUntil");
+}
+function scopePanelHtml() {
+  if (!evScope) return "";
+  const ev = state.events.find(e => e.id === evScope.id);
+  if (!ev) return "";
+  const verb = evScope.action === "edit" ? "수정" : "삭제";
+  return `<div class="scope-panel">
+    <h3>반복 일정 ${verb}</h3>
+    <p class="muted">“${esc(ev.title)}” (${evScope.date}) — 어디까지 ${verb}할까요?</p>
+    <button class="btn blue" data-scope="single">이 일정만 ${verb} (${evScope.date})</button>
+    <button class="btn" data-scope="all">반복 전체 ${verb}</button>
+    <button class="btn ghost" data-scope="cancel">취소</button>
+  </div>`;
+}
+function gcalDefaultRange() {
+  const starts = MEMBERS.map(m => state.vacation[m.id].start).filter(Boolean).sort();
+  const ends = MEMBERS.map(m => state.vacation[m.id].end).filter(Boolean).sort();
+  if (starts.length && ends.length) return { from: starts[0], to: ends[ends.length - 1] };
+  return { from: todayStr(), to: addDays(todayStr(), 60) };
+}
+function gcalPanelHtml() {
+  if (!gcal.open) {
+    return `<button class="btn purple" id="openGcal">📆 구글캘린더에서 가져오기</button>`;
+  }
+  let inner = `<h3>📆 구글캘린더에서 가져오기</h3>`;
+  if (gcal.loading) inner += `<p class="muted">불러오는 중…</p>`;
+  if (gcal.msg) inner += `<p class="muted">${esc(gcal.msg)}</p>`;
+  if (gcal.calendars) {
+    inner += gcal.calendars.map(c => `
+      <label class="gcal-cal">
+        <input type="checkbox" data-gcal-cal="${esc(c.id)}" ${gcal.checked[c.id] ? "checked" : ""}>
+        <span>${esc(c.name)}${c.isDefault ? ` <span class="badge blue">기본</span>` : ""}</span>
+      </label>`).join("");
+    inner += `<label>가져올 기간</label>
+      <div class="row">
+        <input type="date" id="gcalFrom" value="${gcal.from}">
+        <span style="flex:none">~</span>
+        <input type="date" id="gcalTo" value="${gcal.to}">
+      </div>
+      <label>참여자 (가져온 일정에 표시)</label>
+      <div class="chips">${MEMBERS.map(m =>
+        `<button class="chip ${(gcal.members || []).includes(m.id) ? "on" : ""}"
+          data-gcal-member="${m.id}">${m.name}</button>`).join("")}</div>
+      <button class="btn" id="doGcalImport" ${gcal.loading ? "disabled" : ""}>가져오기 실행</button>`;
+  }
+  inner += `<button class="btn ghost" id="closeGcal">닫기</button>`;
+  return `<div class="gcal-panel">${inner}</div>`;
 }
 
 function viewCalendar() {
@@ -541,19 +824,24 @@ function viewCalendar() {
   const startDow = first.getDay();
   const daysInMonth = new Date(y, mo, 0).getDate();
   const today = todayStr();
-  let cells = DOW.map(d => `<div class="dow">${d}</div>`).join("");
+  let cells = DOW.map((d, i) =>
+    `<div class="dow ${i === 0 ? "sun" : i === 6 ? "sat" : ""}">${d}</div>`).join("");
   for (let i = 0; i < startDow; i++) cells += `<div class="day dim"></div>`;
   for (let d = 1; d <= daysInMonth; d++) {
     const ds = calCursor + "-" + String(d).padStart(2, "0");
-    const evs = state.events.filter(e => e.date === ds);
-    const dots = evs.slice(0, 4).map(e =>
-      `<span class="dot" style="background:${e.memberId === "all" ? "#ff4b4b" : memberOf(e.memberId).color}"></span>`).join("");
+    const evs = eventsOn(ds);
+    const dots = evs.slice(0, 4).map(e => {
+      const ids = eventMemberIds(e);
+      const color = ids.length === MEMBERS.length || !ids.length
+        ? "#ff4b4b" : memberOf(ids[0]).color;
+      return `<span class="dot" style="background:${color}"></span>`;
+    }).join("");
     cells += `<div class="day ${ds === today ? "today" : ""} ${ds === calSelected ? "sel" : ""}"
       data-day="${ds}">${d}<div class="dots">${dots}</div></div>`;
   }
-  const selEvents = state.events.filter(e => e.date === calSelected);
+  const selEvents = eventsOn(calSelected);
   return `
-  <h2>가족 달력</h2>
+  <h2>🌴 방학 달력</h2>
   <div class="card">
     <div class="cal-head">
       <button class="btn ghost small" id="calPrev">◀</button>
@@ -564,21 +852,16 @@ function viewCalendar() {
   </div>
   <div class="card">
     <h3>${calSelected} 일정</h3>
-    ${selEvents.length ? selEvents.map(e => `
-      <div class="item"><div class="grow"><div class="title">${esc(e.title)}</div>
-      <div class="meta">${e.memberId === "all" ? "가족 모두" : memberOf(e.memberId).name}</div></div>
-      ${(isParent(me) || e.memberId === me)
-        ? `<button class="btn ghost small" data-del-event="${e.id}">삭제</button>` : ""}
-      </div>`).join("") : `<p class="muted">일정이 없어요.</p>`}
-    <label>새 일정</label>
-    <input id="evTitle" placeholder="예: 스키장 가기, 학원 보강">
-    <div class="row">
-      <select id="evMember">
-        <option value="all">가족 모두</option>
-        ${MEMBERS.map(m => `<option value="${m.id}" ${m.id === me ? "selected" : ""}>${m.name}</option>`).join("")}
-      </select>
-      <button class="btn small" id="addEvent" style="flex:none">추가</button>
-    </div>
+    ${scopePanelHtml()}
+    ${selEvents.length
+      ? selEvents.map(e => eventCardHtml(e, true)).join("")
+      : `<p class="muted">일정이 없어요.</p>`}
+    ${evFormHtml()}
+  </div>
+  <div class="card">
+    <h3>구글캘린더 연동</h3>
+    <p class="muted">아빠 구글캘린더 일정을 방학 달력으로 가져와요. 이미 가져온 일정은 중복으로 넣지 않아요.</p>
+    ${gcalPanelHtml()}
   </div>`;
 }
 
@@ -921,20 +1204,109 @@ function bind() {
     render();
   });
 
-  // 달력
+  // 달력 / 일정 등록
   on("#calPrev", "click", () => { shiftMonth(-1); });
   on("#calNext", "click", () => { shiftMonth(1); });
-  on("[data-day]", "click", el => { calSelected = el.dataset.day; render(); });
-  on("#addEvent", "click", () => {
-    const title = $("#evTitle").value.trim();
-    if (!title) { toast("일정 내용을 입력해 주세요."); return; }
-    state.events.push({ id: uid(), date: calSelected, title, memberId: $("#evMember").value });
-    markDirty(); render();
+  on("[data-day]", "click", el => {
+    calSelected = el.dataset.day;
+    if (evForm && !evForm.id) evForm.date = calSelected;
+    render();
+  });
+  on("#openEvForm", "click", () => { evForm = blankEvForm(calSelected); evScope = null; render(); });
+  on("#cancelEvForm", "click", () => { evForm = null; render(); });
+  on("[data-evf-member]", "click", el => {
+    readEvForm();
+    const id = el.dataset.evfMember;
+    evForm.memberIds = evForm.memberIds.includes(id)
+      ? evForm.memberIds.filter(x => x !== id)
+      : evForm.memberIds.concat(id);
+    render();
+  });
+  on("[data-evf-all]", "click", () => {
+    readEvForm();
+    evForm.memberIds = evForm.memberIds.length === MEMBERS.length
+      ? [me] : MEMBERS.map(m => m.id);
+    render();
+  });
+  on("[data-evf-allday]", "click", () => {
+    readEvForm();
+    evForm.allDay = !evForm.allDay;
+    if (!evForm.allDay && !evForm.start) { evForm.start = "10:00"; evForm.end = "11:00"; }
+    render();
+  });
+  on("[data-evf-dow]", "click", el => {
+    readEvForm();
+    const d = Number(el.dataset.evfDow);
+    evForm.weekdays = evForm.weekdays.includes(d)
+      ? evForm.weekdays.filter(x => x !== d)
+      : evForm.weekdays.concat(d).sort();
+    render();
+  });
+  const repeatSel = $("#evfRepeat");
+  if (repeatSel) repeatSel.addEventListener("change", () => {
+    readEvForm(); render();
+  });
+  on("#saveEvForm", "click", saveEvForm);
+  on("[data-edit-event]", "click", el => {
+    const [id, date] = el.dataset.editEvent.split("|");
+    const ev = state.events.find(e => e.id === id);
+    if (!ev) return;
+    if (isRecurring(ev)) { evScope = { action: "edit", id, date }; evForm = null; render(); }
+    else { evForm = evFormFromEvent(ev, date); evScope = null; render(); }
+  });
+  on("[data-copy-event]", "click", el => {
+    const [id, date] = el.dataset.copyEvent.split("|");
+    const ev = state.events.find(e => e.id === id);
+    if (!ev) return;
+    evForm = evFormFromEvent(ev, date, { asNew: true });
+    evScope = null;
+    toast("복제했어요. 날짜·내용을 확인하고 등록하세요.");
+    render();
   });
   on("[data-del-event]", "click", el => {
-    state.events = state.events.filter(e => e.id !== el.dataset.delEvent);
-    markDirty(); render();
+    const [id, date] = el.dataset.delEvent.split("|");
+    const ev = state.events.find(e => e.id === id);
+    if (!ev) return;
+    if (isRecurring(ev)) { evScope = { action: "delete", id, date }; evForm = null; render(); }
+    else if (confirm("“" + ev.title + "” 일정을 삭제할까요?")) {
+      state.events = state.events.filter(e => e.id !== id);
+      markDirty(); toast("일정을 삭제했어요."); render();
+    }
   });
+  on("[data-scope]", "click", el => {
+    const scope = el.dataset.scope;
+    if (!evScope || scope === "cancel") { evScope = null; render(); return; }
+    const { action, id, date } = evScope;
+    const ev = state.events.find(e => e.id === id);
+    evScope = null;
+    if (!ev) { render(); return; }
+    if (action === "edit") {
+      evForm = evFormFromEvent(ev, date, { editMode: scope });
+      render();
+    } else if (scope === "single") {
+      ev.exceptions = (ev.exceptions || []).concat(date);
+      markDirty(); toast(date + " 일정만 삭제했어요."); render();
+    } else if (confirm("“" + ev.title + "” 반복 일정을 전부 삭제할까요?")) {
+      state.events = state.events.filter(e => e.id !== id);
+      markDirty(); toast("반복 일정을 전부 삭제했어요."); render();
+    } else render();
+  });
+
+  // 구글캘린더 가져오기
+  on("#openGcal", "click", openGcal);
+  on("#closeGcal", "click", () => { gcal.open = false; render(); });
+  on("[data-gcal-cal]", "change", el => {
+    gcal.checked[el.dataset.gcalCal] = el.checked;
+  });
+  on("[data-gcal-member]", "click", el => {
+    const id = el.dataset.gcalMember;
+    gcal.members = (gcal.members || []).includes(id)
+      ? gcal.members.filter(x => x !== id)
+      : (gcal.members || []).concat(id);
+    if ($("#gcalFrom")) { gcal.from = $("#gcalFrom").value; gcal.to = $("#gcalTo").value; }
+    render();
+  });
+  on("#doGcalImport", "click", doGcalImport);
 
   // 시간표
   on("[data-tt-member]", "click", el => { ttMember = el.dataset.ttMember; render(); });
@@ -1056,6 +1428,139 @@ function bind() {
     markDirty(); toast(memberOf(id).name + " PIN을 초기화했어요."); render();
   });
 }
+
+function saveEvForm() {
+  readEvForm();
+  const f = evForm;
+  const title = f.title.trim();
+  if (!title) { toast("일정 제목을 입력해 주세요."); return; }
+  if (!f.date) { toast("날짜를 골라 주세요."); return; }
+  if (!f.memberIds.length) { toast("참여자를 한 명 이상 골라 주세요."); return; }
+  if (!f.allDay && f.start && f.end && f.end <= f.start) {
+    toast("종료 시간이 시작 시간보다 뒤여야 해요."); return;
+  }
+  if (f.repeatType === "weekly" && !f.weekdays.length) {
+    toast("반복할 요일을 한 개 이상 골라 주세요."); return;
+  }
+  if (f.repeatType !== "none" && f.until && f.until < f.date) {
+    toast("반복 종료일이 시작 날짜보다 앞이에요."); return;
+  }
+  const data = {
+    date: f.date, title, memberIds: f.memberIds.slice(),
+    start: f.allDay ? "" : (f.start || ""), end: f.allDay ? "" : (f.end || ""),
+    allDay: !!f.allDay, place: f.place.trim(), note: f.note.trim(),
+    repeat: { type: f.repeatType,
+      weekdays: f.repeatType === "weekly" ? f.weekdays.slice() : [],
+      until: f.repeatType === "none" ? "" : (f.until || "") }
+  };
+  const dups = findDuplicateEvents(data, state.events, f.id || null);
+  if (dups.length && !confirm(
+      "같은 날짜에 제목·시간·참여자가 겹치는 일정이 이미 있어요:\n" +
+      dups.map(d => "· " + d.title + " (" + eventTimeLabel(d) + ")").join("\n") +
+      "\n그래도 등록할까요?")) return;
+
+  if (!f.id) {
+    state.events.push(Object.assign({ id: uid(), exceptions: [], source: "manual" }, data));
+    toast("일정을 등록했어요.");
+  } else if (f.editMode === "single") {
+    const orig = state.events.find(e => e.id === f.id);
+    if (orig) orig.exceptions = (orig.exceptions || []).concat(f.occurrenceDate);
+    state.events.push(Object.assign({ id: uid(), exceptions: [], source: "manual" }, data));
+    toast("이 일정만 수정했어요.");
+  } else {
+    const orig = state.events.find(e => e.id === f.id);
+    if (!orig) { toast("원본 일정을 찾지 못했어요."); evForm = null; render(); return; }
+    Object.assign(orig, data);
+    delete orig.memberId; // 구버전 필드는 신버전으로 교체
+    if (data.repeat.type === "none") orig.exceptions = [];
+    toast("일정을 수정했어요.");
+  }
+  calSelected = f.date;
+  calCursor = f.date.slice(0, 7);
+  evForm = null;
+  markDirty(); beep(880, 0.1); render();
+}
+
+async function openGcal() {
+  if (localMode || !apiUrl) {
+    toast("서버 연결이 필요해요. 가족 탭에서 서버를 먼저 연결해 주세요.");
+    return;
+  }
+  const range = gcalDefaultRange();
+  gcal = { open: true, loading: true, calendars: null, checked: {},
+           from: range.from, to: range.to, members: [me], msg: "" };
+  render();
+  try {
+    const r = await apiPost({ action: "gcalList", code: familyCode });
+    gcal.loading = false;
+    if (r.ok) {
+      gcal.calendars = r.calendars || [];
+      gcal.calendars.forEach(c => { if (c.isDefault) gcal.checked[c.id] = true; });
+      if (!gcal.calendars.length) gcal.msg = "가져올 수 있는 캘린더가 없어요.";
+    } else if (r.error === "unknown_action") {
+      gcal.msg = "백엔드가 아직 옛 버전이에요. 아빠가 Code.gs를 새 버전으로 재배포해야 해요.";
+    } else if (r.error === "bad_code") {
+      gcal.msg = "가족 코드가 맞지 않아요.";
+    } else {
+      gcal.msg = "캘린더 권한 승인이 필요해요. 아빠가 Apps Script 재배포 때 캘린더 권한을 승인한 뒤 다시 시도해 주세요.";
+    }
+  } catch (e) {
+    gcal.loading = false;
+    gcal.msg = "서버 연결에 실패했어요. 인터넷을 확인하고 다시 시도해 주세요.";
+  }
+  render();
+}
+async function doGcalImport() {
+  const calendarIds = Object.keys(gcal.checked).filter(id => gcal.checked[id]);
+  if (!calendarIds.length) { toast("가져올 캘린더를 한 개 이상 체크해 주세요."); return; }
+  gcal.from = $("#gcalFrom").value; gcal.to = $("#gcalTo").value;
+  if (!gcal.from || !gcal.to || gcal.to < gcal.from) {
+    toast("가져올 기간을 확인해 주세요."); return;
+  }
+  if (!gcal.members || !gcal.members.length) {
+    toast("참여자를 한 명 이상 골라 주세요."); return;
+  }
+  gcal.loading = true; gcal.msg = ""; render();
+  try {
+    const r = await apiPost({ action: "gcalImport", code: familyCode,
+      calendarIds, from: gcal.from, to: gcal.to });
+    gcal.loading = false;
+    if (!r.ok) {
+      gcal.msg = r.error === "unknown_action"
+        ? "백엔드가 아직 옛 버전이에요. 아빠가 Code.gs를 새 버전으로 재배포해야 해요."
+        : "가져오기에 실패했어요. 캘린더 권한 승인이 됐는지 확인해 주세요.";
+      render(); return;
+    }
+    const seen = new Set(state.events
+      .filter(e => e.gcalId).map(e => e.gcalId + "|" + e.date));
+    let added = 0, skipped = 0;
+    (r.events || []).forEach(ev => {
+      const key = ev.gcalId + "|" + ev.date;
+      if (seen.has(key)) { skipped++; return; }
+      seen.add(key);
+      state.events.push({
+        id: uid(), date: ev.date, title: ev.title || "(제목 없음)",
+        memberIds: gcal.members.slice(),
+        start: ev.start || "", end: ev.end || "", allDay: !!ev.allDay,
+        place: ev.place || "", note: ev.note || "",
+        repeat: { type: "none", weekdays: [], until: "" },
+        exceptions: [], source: "gcal", gcalId: ev.gcalId
+      });
+      added++;
+    });
+    if (added) markDirty();
+    gcal.msg = added + "개 가져왔어요" +
+      (skipped ? ", 이미 있는 " + skipped + "개는 건너뛰었어요." : ".") +
+      (r.truncated ? " (너무 많아 일부만 가져왔어요. 기간을 줄여 다시 가져오세요.)" : "");
+    toast(gcal.msg);
+    beep(880, 0.12);
+  } catch (e) {
+    gcal.loading = false;
+    gcal.msg = "서버 연결에 실패했어요. 다시 시도해 주세요.";
+  }
+  render();
+}
+
 function shiftMonth(n) {
   const [y, mo] = calCursor.split("-").map(Number);
   const d = new Date(y, mo - 1 + n, 1);
@@ -1087,4 +1592,8 @@ function buyItem(itemId) {
   render();
 }
 
-boot();
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { eventMemberIds, eventMemberLabel, isRecurring, repeatUntil,
+    eventOccursOn, eventsOn, findDuplicateEvents, addDays, daysBetween };
+}
+if (typeof document !== "undefined") boot();
