@@ -35,6 +35,8 @@ const SAVING_PLANS = [
   { days: 14, rate: 0.08 }, { days: 30, rate: 0.20 }
 ];
 const DOW = ["일", "월", "화", "수", "목", "금", "토"];
+const APP_VERSION = "v2.0";
+const DEFAULT_API_URL = "https://script.google.com/macros/s/AKfycbw58P4f5eoitPux1tKymg1h38BLDtsKfUrQxwMp9MiYFbjv7noyqCQPKA5fRLN9oaxp/exec";
 
 /* ---------------- 상태 ---------------- */
 function defaultState() {
@@ -74,11 +76,16 @@ function getApiUrl() {
   if (typeof location === "undefined") return "";
   const q = new URLSearchParams(location.search).get("api");
   if (q) { LS.set("fvp_api", q); return q; }
-  return LS.get("fvp_api") || (window.APP_CONFIG && window.APP_CONFIG.apiUrl) || "";
+  return LS.get("fvp_api") ||
+    (typeof window !== "undefined" && window.APP_CONFIG && window.APP_CONFIG.apiUrl) ||
+    DEFAULT_API_URL;
 }
 let apiUrl = getApiUrl();
 let familyCode = LS.get("fvp_code") || "";
-let localMode = LS.get("fvp_local") === "1" && !apiUrl;
+// 기본 API가 내장돼 있어 쿼리 없이도 동작. 로컬 전용은 명시적으로 골랐을 때만.
+let localMode = LS.get("fvp_local") === "1" &&
+  !(typeof location !== "undefined" &&
+    new URLSearchParams(location.search).get("api"));
 
 /* ---------------- 유틸 ---------------- */
 const $ = sel => document.querySelector(sel);
@@ -216,17 +223,57 @@ function toast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), 3200);
 }
-function beep(freq, dur) {
+/* ---------------- 소리 (대시보드와 동일: WebAudio 합성) ---------------- */
+let soundOn = LS.get("fvp_sound") !== "off";
+let audioCtx = null;
+function ensureAudio() {
+  if (!soundOn) return null;
   try {
-    const ctx = beep.ctx || (beep.ctx = new (window.AudioContext || window.webkitAudioContext)());
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.frequency.value = freq || 880; o.type = "sine";
-    g.gain.setValueAtTime(0.15, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + (dur || 0.18));
-    o.connect(g); g.connect(ctx.destination);
-    o.start(); o.stop(ctx.currentTime + (dur || 0.18));
-  } catch (e) {}
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    return audioCtx;
+  } catch (e) { return null; }
 }
+function tone(freq, start, dur, type, vol) {
+  const ctx = ensureAudio(); if (!ctx) return;
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type || "sine"; o.frequency.value = freq;
+  const t = ctx.currentTime + (start || 0);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol || 0.16, t + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(ctx.destination);
+  o.start(t); o.stop(t + dur + 0.03);
+}
+function sndPop() { tone(620, 0, 0.09, "sine", 0.14); tone(930, 0.02, 0.08, "sine", 0.08); }
+function sndClick() { tone(480, 0, 0.06, "triangle", 0.12); }
+function sndSuccess() { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.09, 0.22, "sine", 0.15)); }
+function sndError() { tone(220, 0, 0.18, "sawtooth", 0.07); tone(185, 0.1, 0.22, "sawtooth", 0.07); }
+function beep(freq, dur) { tone(freq || 880, 0, dur || 0.18, "sine", 0.15); }
+if (typeof document !== "undefined") {
+  document.addEventListener("gesturestart", e => e.preventDefault());
+  document.addEventListener("dblclick", e => e.preventDefault());
+  document.addEventListener("pointerdown", e => {
+    ensureAudio();
+    if (e.target.closest(".pin-pad")) return;
+    const el = e.target.closest("button,.profile,.cal .day,.grade,.gcal-cal");
+    if (!el || el.disabled) return;
+    const r = el.getBoundingClientRect(), sp = document.createElement("span");
+    const d = Math.max(r.width, r.height);
+    sp.className = "ripple"; sp.style.width = sp.style.height = d + "px";
+    sp.style.left = (e.clientX - r.left - d / 2) + "px";
+    sp.style.top = (e.clientY - r.top - d / 2) + "px";
+    el.appendChild(sp); setTimeout(() => sp.remove(), 500);
+  }, true);
+  document.addEventListener("click", e => {
+    if (e.target.closest(".pin-pad")) return;
+    const el = e.target.closest("button,.profile,.cal .day,.grade");
+    if (!el || el.disabled) return;
+    if (el.hasAttribute("data-check") || el.id === "soundBtn") return;
+    sndPop();
+  }, true);
+}
+
 function confetti() {
   const colors = ["#58cc02", "#1cb0f6", "#ffc800", "#ff86c8", "#ce82ff"];
   for (let i = 0; i < 40; i++) {
@@ -360,8 +407,8 @@ async function boot() {
   try {
     const st = await apiGet("status");
     if (!st.ok) throw new Error("status");
-    if (!st.initialized) { bootStage = "initCode"; render(); return; }
-    if (!familyCode) { bootStage = "enterCode"; render(); return; }
+    if (!st.initialized) { bootStage = "initCode"; modal = { type: "code", mode: "init" }; render(); return; }
+    if (!familyCode) { bootStage = "enterCode"; modal = { type: "code", mode: "enter" }; render(); return; }
     await loadFromServer();
   } catch (e) {
     // 오프라인: 마지막으로 받은 기록으로 열되, 서버 저장 안 됨을 표시
@@ -390,16 +437,18 @@ async function loadFromServer() {
   } else if (r.error === "bad_code") {
     LS.del("fvp_code"); familyCode = "";
     bootError = "가족 코드가 맞지 않아요. 다시 입력해 주세요.";
-    bootStage = "enterCode"; render();
+    bootStage = "enterCode"; modal = { type: "code", mode: "enter" }; render();
   } else {
     bootError = "기록을 불러오지 못했어요.";
-    bootStage = "enterCode"; render();
+    bootStage = "enterCode"; modal = { type: "code", mode: "enter" }; render();
   }
 }
 
 function shareUrl() {
   const base = location.origin + location.pathname;
-  return apiUrl ? base + "?api=" + encodeURIComponent(apiUrl) : base;
+  // 기본 API 내장이라 평소엔 쿼리 없는 깨끗한 링크. 다른 서버일 때만 ?api= 붙임
+  return apiUrl && apiUrl !== DEFAULT_API_URL
+    ? base + "?api=" + encodeURIComponent(apiUrl) : base;
 }
 async function shareApp() {
   const url = shareUrl();
@@ -412,8 +461,79 @@ async function shareApp() {
     await navigator.clipboard.writeText(text + "\n" + url);
     toast("공유 링크를 복사했어요. 카톡 등에 붙여넣어 보내세요.");
   } catch (e) {
-    prompt("아래 링크를 복사해서 가족에게 보내세요.", url);
+    openModal({ type: "share", url });
   }
+}
+
+/* ---------------- 모달 (중앙 팝업) ----------------
+ * 모든 폼/패널은 하단 펼침이 아니라 중앙 모달로 띄운다.
+ * modal = {type, ...} 상태로 두고 render()가 함께 그린다. */
+let modal = null;
+function openModal(m) { modal = m; render(); }
+function closeModal() { modal = null; render(); }
+function confirmModal(message, onOk, okLabel, onCancel) {
+  modal = { type: "confirm", message, onOk, onCancel, okLabel: okLabel || "확인" };
+  render();
+}
+function modalHtml() {
+  if (!modal) return "";
+  let inner = "", pinMode = false;
+  if (modal.type === "pin") { inner = pinModalHtml(); pinMode = true; }
+  else if (modal.type === "code") inner = codeModalHtml();
+  else if (modal.type === "confirm") inner = `
+    <h2>확인해 주세요</h2>
+    <p class="modal-msg">${esc(modal.message).replace(/\n/g, "<br>")}</p>
+    <button class="btn" id="modalOk">${esc(modal.okLabel)}</button>
+    <button class="btn ghost" id="modalCancel">취소</button>`;
+  else if (modal.type === "share") inner = `
+    <h2>📤 공유 링크</h2>
+    <p class="muted">아래 링크를 복사해서 가족에게 보내세요. 가족 코드는 따로 알려주세요.</p>
+    <input id="shareLinkInput" readonly value="${esc(modal.url)}" autocomplete="off">
+    <button class="btn ghost" id="modalCancel">닫기</button>`;
+  else if (modal.type === "eval") inner = evalModalHtml();
+  else if (modal.type === "evForm") inner = evFormHtml();
+  else if (modal.type === "evScope") inner = scopePanelHtml();
+  else if (modal.type === "gcal") inner = gcalPanelHtml();
+  else if (modal.type === "buy") inner = buyModalHtml();
+  else if (modal.type === "bankSave") inner = bankSaveModalHtml();
+  else if (modal.type === "ttAdd") inner = ttAddModalHtml();
+  else if (modal.type === "vacEdit") inner = vacEditModalHtml();
+  else if (modal.type === "goalAdd") inner = goalAddModalHtml();
+  else if (modal.type === "contrib") inner = contribModalHtml();
+  else if (modal.type === "settings") inner = settingsModalHtml();
+  return `<div class="modal-back${pinMode ? " pin-mode" : ""}" id="modalBack">
+    <div class="modal" role="dialog" aria-modal="true">${inner}</div></div>`;
+}
+function bindModal() {
+  const back = $("#modalBack");
+  if (!back) { document.body.classList.remove("modal-open"); return; }
+  document.body.classList.add("modal-open");
+  back.addEventListener("click", e => {
+    if (e.target.id !== "modalBack") return;
+    if (modal && (modal.type === "pin" || modal.type === "code")) return; // 인증은 취소 버튼으로만
+    cancelModal();
+  });
+  ["gesturestart", "gesturechange", "dblclick"].forEach(ev =>
+    back.addEventListener(ev, e => e.preventDefault()));
+  on("#modalCancel", "click", cancelModal);
+  on("#modalOk", "click", () => {
+    const fn = modal && modal.onOk; modal = null;
+    if (fn) fn(); else render();
+  });
+  bindPinPad();
+  bindCodeModal();
+  bindEvalModal();
+  bindFormModals();
+}
+function cancelModal() {
+  if (!modal) return;
+  if (modal.type === "confirm" && modal.onCancel) { const fn = modal.onCancel; modal = null; fn(); return; }
+  if (modal.type === "evForm") evForm = null;
+  if (modal.type === "evScope") evScope = null;
+  if (modal.type === "gcal") gcal.open = false;
+  if (modal.type === "pin") pinTarget = null;
+  modal = null;
+  render();
 }
 
 function render() {
@@ -425,7 +545,10 @@ function render() {
   else if (bootStage === "enterCode") app.innerHTML = viewEnterCode();
   else if (bootStage === "profiles") app.innerHTML = viewProfiles();
   else if (bootStage === "app") app.innerHTML = viewApp();
+  const mr = $("#modalRoot");
+  if (mr) mr.innerHTML = modalHtml();
   bind();
+  bindModal();
 }
 
 function viewSetupApi() {
@@ -442,34 +565,48 @@ function viewSetupApi() {
     <button class="btn" id="saveApi">연결하기</button>
   </div>
   <button class="btn ghost" id="localOnly">서버 없이 이 기기에서만 먼저 써보기</button>
-  <p class="muted">이 기기에서만 쓰면 가족 폰과 동기화되지 않아요.</p>`;
+  <p class="muted">이 기기에서만 쓰면 가족 폰과 동기화되지 않아요.</p>
+  <div class="version">${APP_VERSION}</div>`;
 }
 function viewInitCode() {
   return `
-  <h1>🌴 우리 가족 방학 계획표</h1>
-  <p class="sub">처음 한 번, 아빠가 가족 코드를 정해 주세요. 가족은 이 코드를 입력해야 들어올 수 있어요.</p>
-  ${bootError ? `<div class="card" style="border-color:var(--red)">${esc(bootError)}</div>` : ""}
-  <div class="card">
-    <label>가족 코드 (4자 이상)</label>
-    <input id="code1" type="password" autocomplete="new-password" placeholder="예: 우리집2026">
-    <label>한 번 더 입력</label>
-    <input id="code2" type="password" autocomplete="new-password">
-    <button class="btn" id="doInit">가족 코드 정하고 시작하기</button>
-    <p class="muted">코드는 서버에 해시로만 저장돼요. 잊으면 시트에서 직접 초기화해야 하니 기억해 두세요.</p>
+  <div class="hero">
+    <h1>🌴 우리 가족 방학 계획표</h1>
+    <p class="sub">처음 한 번, 아빠가 가족 코드를 정해 주세요.</p>
+    <button class="btn big" id="openCodeModal">가족 코드 정하기</button>
+    <div class="version">${APP_VERSION}</div>
   </div>`;
 }
 function viewEnterCode() {
   return `
-  <h1>🌴 우리 가족 방학 계획표</h1>
-  <p class="sub">가족 코드를 입력해 주세요. 한 번 입력하면 이 기기에 저장돼요.</p>
-  ${bootError ? `<div class="card" style="border-color:var(--red)">${esc(bootError)}</div>` : ""}
-  <div class="card">
-    <label>가족 코드</label>
-    <input id="codeInput" type="password" autocomplete="current-password">
-    <button class="btn" id="doEnterCode">들어가기</button>
+  <div class="hero">
+    <h1>🌴 우리 가족 방학 계획표</h1>
+    <p class="sub">가족 코드를 입력하면 들어갈 수 있어요.</p>
+    <button class="btn big" id="openCodeModal">가족 코드 입력하기</button>
+    <div class="version">${APP_VERSION}</div>
   </div>`;
 }
-
+// 가족 코드: type=password를 쓰지 않아 브라우저 '암호 저장?' 프롬프트가 안 뜸.
+// CSS -webkit-text-security로 가려서 표시만 비밀번호처럼.
+function codeModalHtml() {
+  const init = modal.mode === "init";
+  return `
+  <h2>${init ? "가족 코드 정하기" : "가족 코드 입력"}</h2>
+  <p class="muted">${init
+    ? "가족은 이 코드를 입력해야 들어올 수 있어요. 코드는 서버에 해시로만 저장돼요."
+    : "한 번 입력하면 이 기기에 저장돼요."}</p>
+  ${bootError ? `<div class="notice red">${esc(bootError)}</div>` : ""}
+  <label>가족 코드 ${init ? "(4자 이상)" : ""}</label>
+  <input id="code1" class="masked-input" type="text" autocomplete="off"
+    autocapitalize="none" autocorrect="off" spellcheck="false"
+    name="fvp-family-code" data-lpignore="true" placeholder="${init ? "예: 우리집2026" : ""}">
+  ${init ? `<label>한 번 더 입력</label>
+  <input id="code2" class="masked-input" type="text" autocomplete="off"
+    autocapitalize="none" autocorrect="off" spellcheck="false"
+    name="fvp-family-code-2" data-lpignore="true">` : ""}
+  <button class="btn big" id="${init ? "doInit" : "doEnterCode"}">${init ? "가족 코드 정하고 시작하기" : "들어가기"}</button>
+  <button class="btn ghost" id="modalCancel">닫기</button>`;
+}
 const DASHBOARD_URL = "https://knsupolo.github.io/family-dashboard/";
 function roleBannerHtml() {
   return `<div class="role-banner">
@@ -479,7 +616,6 @@ function roleBannerHtml() {
     <a class="btn ghost small" href="${DASHBOARD_URL}" target="_blank" rel="noopener">🏠 가족 대시보드 열기</a>
   </div>`;
 }
-
 function viewProfiles() {
   const cards = MEMBERS.map(m => `
     <div class="profile" data-profile="${m.id}">
@@ -487,50 +623,91 @@ function viewProfiles() {
       <div class="name">${m.name}</div>
       <div class="tag">${m.tag}</div>
       ${KIDS.includes(m.id) ? `<div class="tag">💵 ${fmt$(state.members[m.id].balance)}</div>` : ""}
+      <div class="tag dday">${ddayText(m.id)}</div>
     </div>`).join("");
   return `
-  <h1>🌴 우리 가족 방학 계획표</h1>
-  <p class="sub">누구세요? 자기 프로필을 눌러 주세요.</p>
-  ${roleBannerHtml()}
-  ${syncHtml()}
-  <button class="btn blue" id="shareBtn">📤 가족에게 공유하기</button>
-  <p class="muted" style="text-align:center">링크를 받은 가족은 자기 폰에서 각자 일정을 입력할 수 있어요.<br>(가족 코드는 링크에 들어 있지 않으니 따로 알려주세요)</p>
-  <div class="profiles">${cards}</div>
-  ${pinPromptHtml()}`;
-}
-let pinTarget = null;
-function pinPromptHtml() {
-  if (!pinTarget) return "";
-  const m = memberOf(pinTarget);
-  const hasPin = !!state.members[pinTarget].pinHash;
-  return `
-  <div class="card" id="pinCard">
-    <h3>${m.name} ${hasPin ? "비밀번호(PIN) 입력" : "비밀번호(PIN) 정하기"}</h3>
-    <p class="muted">${hasPin
-      ? "자기 PIN 4~8자리를 입력하세요."
-      : "처음이라 PIN을 정해요. 4~8자리 숫자로 정하면 다른 가족이 내 프로필로 들어올 수 없어요."}</p>
-    <input id="pinInput" type="password" inputmode="numeric" maxlength="8" placeholder="PIN 4~8자리">
-    ${hasPin ? "" : '<input id="pinInput2" type="password" inputmode="numeric" maxlength="8" placeholder="한 번 더 입력">'}
-    <button class="btn" id="doPin">${hasPin ? "들어가기" : "PIN 정하고 들어가기"}</button>
-    <button class="btn ghost" id="cancelPin">취소</button>
+  <div class="profiles-wrap">
+    <h1>🌴 우리 가족 방학 계획표</h1>
+    <p class="sub">누구세요? 자기 프로필을 눌러 주세요.</p>
+    ${roleBannerHtml()}
+    ${syncHtml()}
+    <div class="profiles">${cards}</div>
+    <button class="btn blue" id="shareBtn">📤 가족에게 공유하기</button>
+    <p class="muted center">링크를 받은 가족은 자기 폰에서 각자 일정을 입력할 수 있어요.
+      (가족 코드는 링크에 들어 있지 않으니 따로 알려주세요)</p>
+    <div class="version">${APP_VERSION}</div>
   </div>`;
 }
+let pinTarget = null;
+let pinEntry = "";      // 키패드로 누른 숫자 (input 없음 → 암호 저장 프롬프트 없음)
+let pinFirst = null;    // PIN 새로 정할 때 첫 입력 보관
+function openPinModal(id) {
+  pinTarget = id; pinEntry = ""; pinFirst = null;
+  modal = { type: "pin" };
+  render();
+}
+function pinModalHtml() {
+  const m = memberOf(pinTarget);
+  const hasPin = !!state.members[pinTarget].pinHash;
+  const dots = Array.from({ length: 8 }, (_, i) =>
+    `<span class="pin-dot${i < pinEntry.length ? " filled" : ""}"></span>`).join("");
+  const keys = ["1","2","3","4","5","6","7","8","9","C","0","⌫"];
+  return `
+  <div class="pin-head">
+    <div class="face" style="background:${m.color}">${m.face}</div>
+    <h2>${m.name} ${hasPin ? "PIN 입력" : (pinFirst === null ? "PIN 정하기" : "PIN 한 번 더")}</h2>
+    <p class="muted">${hasPin
+      ? "자기 PIN 숫자 4~8자리를 눌러 주세요."
+      : pinFirst === null
+        ? "처음이라 PIN을 정해요. 숫자 4~8자리로 정하면 다른 가족이 내 프로필로 들어올 수 없어요."
+        : "같은 PIN을 한 번 더 눌러 주세요."}</p>
+  </div>
+  <div class="pin-dots">${dots}</div>
+  <div class="pin-pad">
+    ${keys.map(k => `<button type="button" data-pin-key="${k}">${k}</button>`).join("")}
+    <button type="button" class="ok wide" id="doPin" ${pinEntry.length < 4 ? "disabled" : ""}>
+      ${hasPin ? "들어가기" : (pinFirst === null ? "다음" : "PIN 정하고 들어가기")}</button>
+  </div>
+  <button class="btn ghost" id="modalCancel">취소</button>`;
+}
+function bindPinPad() {
+  if (!modal || modal.type !== "pin") return;
+  document.querySelectorAll("[data-pin-key]").forEach(el =>
+    el.addEventListener("click", () => {
+      const k = el.dataset.pinKey;
+      sndClick();
+      if (k === "C") pinEntry = "";
+      else if (k === "⌫") pinEntry = pinEntry.slice(0, -1);
+      else if (pinEntry.length < 8) pinEntry += k;
+      render();
+    }));
+  on("#doPin", "click", submitPin);
+}
 async function submitPin() {
-  const pin = $("#pinInput").value.trim();
-  if (!/^\d{4,8}$/.test(pin)) { toast("PIN은 숫자 4~8자리로 입력해 주세요."); return; }
+  const pin = pinEntry;
+  if (!/^\d{4,8}$/.test(pin)) { toast("PIN은 숫자 4~8자리로 눌러 주세요."); return; }
+  const hasPin = !!state.members[pinTarget].pinHash;
+  if (!hasPin && pinFirst === null) {
+    pinFirst = pin; pinEntry = ""; render(); return;
+  }
+  if (!hasPin && pin !== pinFirst) {
+    pinFirst = null; pinEntry = "";
+    toast("두 번 누른 PIN이 달라요. 처음부터 다시 정해 주세요.");
+    sndError(); render(); return;
+  }
   const hash = await sha256(pinTarget + ":" + pin);
-  if (!state.members[pinTarget].pinHash) {
-    if (pin !== $("#pinInput2").value.trim()) { toast("두 번 입력한 PIN이 달라요."); return; }
+  if (!hasPin) {
     state.members[pinTarget].pinHash = hash;
     markDirty();
     toast(memberOf(pinTarget).name + " PIN을 정했어요.");
   } else if (state.members[pinTarget].pinHash !== hash) {
+    pinEntry = "";
     toast("PIN이 맞지 않아요.");
-    beep(220, 0.2);
-    return;
+    sndError(); render(); return;
   }
-  me = pinTarget; pinTarget = null; tab = "today";
-  beep(880, 0.12);
+  me = pinTarget; pinTarget = null; pinEntry = ""; pinFirst = null; tab = "today";
+  modal = null;
+  sndSuccess();
   bootStage = "app"; render();
 }
 
@@ -556,22 +733,25 @@ function viewApp() {
   else if (tab === "bank") body = viewBank();
   else if (tab === "family") body = viewFamily();
   return `
-  <div class="topbar">
-    <div class="face" style="width:42px;height:42px;border-radius:50%;background:${m.color};
-      color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center">${m.face}</div>
-    <div class="who">${m.name} <span class="muted" style="font-size:13px">${m.tag}</span></div>
+  <header class="topbar">
+    <div class="face" style="background:${m.color}">${m.face}</div>
+    <div class="who">${m.name} <span class="muted tag-hide">${m.tag}</span>
+      <span class="version-inline">${APP_VERSION}</span></div>
+    ${syncHtml()}
     ${KIDS.includes(me) ? `<div class="balance">💵 ${fmt$(state.members[me].balance)}</div>` : ""}
+    <button class="icon-btn" id="soundBtn" title="소리 켜기/끄기">${soundOn ? "🔊" : "🔇"}</button>
+    <a class="icon-btn" href="${DASHBOARD_URL}" target="_blank" rel="noopener" title="가족 대시보드">🏠</a>
     <button class="btn ghost small" id="logout">프로필 바꾸기</button>
+  </header>
+  <div class="role-strip">🌴 <strong>방학 일정 관리</strong>
+    <span class="role-strip-desc">방학 기간 일정·계획표·퀘스트·달러용 · 일상 스케줄·준비물·전화/문자는 가족 대시보드</span>
   </div>
-  ${roleBannerHtml()}
-  ${syncHtml()}
-  ${body}
+  <main class="view-wrap view-${tab}">${body}</main>
   <nav class="tabs">${tabs.map(t =>
     `<button data-tab="${t[0]}" class="${tab === t[0] ? "on" : ""}">
        <span class="ic">${t[1]}</span>${t[2]}</button>`).join("")}
   </nav>`;
 }
-
 function ddayText(id) {
   const v = state.vacation[id];
   const today = todayStr();
@@ -582,80 +762,121 @@ function ddayText(id) {
   return "";
 }
 
+/* ---------------- 오늘 / 평가 ---------------- */
+function questCardHtml(kid, today, dow) {
+  const entries = (state.timetable[kid][dow] || []).slice()
+    .sort((a, b) => a.time.localeCompare(b.time));
+  const done = entries.filter(e => state.checks[today + "|" + kid + "|" + e.id]).length;
+  let html = `<div class="card quest-card"><h3>
+    <span class="dot" style="background:${memberOf(kid).color}"></span>
+    ${memberOf(kid).name}의 오늘 퀘스트 <span class="muted">${done}/${entries.length}</span></h3>`;
+  if (!entries.length) {
+    html += `<p class="muted">오늘 시간표가 비어 있어요. 시간표 탭에서 계획을 넣어 보세요.</p>`;
+  }
+  html += `<div class="scroll-list">`;
+  entries.forEach(e => {
+    const key = today + "|" + kid + "|" + e.id;
+    const isDone = !!state.checks[key];
+    html += `<div class="item">
+      <button class="check ${isDone ? "done" : ""}" data-check="${esc(key)}">${isDone ? "✓" : ""}</button>
+      <div class="grow"><div class="title">${esc(e.title)}</div>
+      <div class="meta">${esc(e.time)}부터 30분</div></div></div>`;
+  });
+  html += `</div>`;
+  if (entries.length) {
+    html += `<div class="progress"><div style="width:${done / entries.length * 100}%"></div></div>`;
+  }
+  return html + `</div>`;
+}
 function viewToday() {
   const today = todayStr();
   const dow = new Date().getDay();
   const dateLabel = today.slice(5).replace("-", "월 ") + "일 (" + DOW[dow] + ")";
-  let html = `<h2>오늘 ${dateLabel}</h2>`;
-
-  // 내 퀘스트 (아이) / 아이들 퀘스트 (부모)
   const questKids = KIDS.includes(me) ? [me] : KIDS;
-  questKids.forEach(kid => {
-    const entries = (state.timetable[kid][dow] || []).slice()
-      .sort((a, b) => a.time.localeCompare(b.time));
-    const done = entries.filter(e => state.checks[today + "|" + kid + "|" + e.id]).length;
-    html += `<div class="card"><h3>${memberOf(kid).name}의 오늘 퀘스트
-      <span class="muted">${done}/${entries.length}</span></h3>`;
-    if (!entries.length) {
-      html += `<p class="muted">오늘 시간표가 비어 있어요. 시간표 탭에서 계획을 넣어 보세요.</p>`;
-    }
-    entries.forEach(e => {
-      const key = today + "|" + kid + "|" + e.id;
-      const isDone = !!state.checks[key];
-      html += `<div class="item">
-        <button class="check ${isDone ? "done" : ""}" data-check="${esc(key)}">${isDone ? "✓" : ""}</button>
-        <div class="grow"><div class="title">${esc(e.title)}</div>
-        <div class="meta">${esc(e.time)}부터 30분</div></div></div>`;
-    });
-    if (entries.length) {
-      html += `<div class="progress"><div style="width:${entries.length ? done / entries.length * 100 : 0}%"></div></div>`;
-    }
-    html += `</div>`;
-  });
-
-  // 부모 평가
+  let side = "";
   if (isParent(me)) {
-    html += `<div class="card"><h3>오늘 하루 평가하기 (부모)</h3>
+    side += `<div class="card"><h3>⭐ 오늘 하루 평가하기 (부모)</h3>
       <p class="muted">${me === "dad"
         ? "아빠 평가는 기준 금액 그대로 지급돼요."
-        : "엄마 평가는 아빠 기준의 절반이 지급돼요."}</p>
-      <label>평가 날짜</label>
-      <input type="date" id="evalDate" value="${evalDate}">`;
+        : "엄마 평가는 아빠 기준의 절반이 지급돼요."}</p>`;
     KIDS.forEach(kid => {
       const ev = state.evaluations[evalDate + "|" + kid];
-      html += `<h3>${memberOf(kid).name}
-        ${ev ? `<span class="muted">· ${esc(GRADES.find(g => g.id === ev.grade).label)}
-          (${memberOf(ev.by).name} 평가, ${fmt$(ev.dollars)} 지급)</span>` : ""}</h3>
-        <div class="grades">${GRADES.map(g => {
-          const dollars = me === "dad" ? g.dollars : g.dollars / 2;
-          return `<div class="grade ${ev && ev.grade === g.id ? "on" : ""}"
-            data-eval="${kid}|${g.id}">${g.label}<small>${fmt$(dollars)}</small></div>`;
-        }).join("")}</div>`;
+      const g = ev && GRADES.find(x => x.id === ev.grade);
+      side += `<div class="item">
+        <span class="dot" style="background:${memberOf(kid).color}"></span>
+        <div class="grow"><div class="title">${memberOf(kid).name}</div>
+        <div class="meta">${ev
+          ? esc(g.label) + " · " + memberOf(ev.by).name + " 평가 · " + fmt$(ev.dollars) + " 지급"
+          : "아직 평가 전"}</div></div>
+        <button class="btn small ${ev ? "ghost" : ""}" data-open-eval="${kid}">${ev ? "다시 평가" : "평가하기"}</button>
+      </div>`;
     });
-    html += `</div>`;
+    side += `</div>`;
   } else {
     const ev = state.evaluations[today + "|" + me];
-    html += `<div class="card"><h3>오늘의 평가</h3><p class="muted">${
+    side += `<div class="card"><h3>⭐ 오늘의 평가</h3><p class="muted">${
       ev ? memberOf(ev.by).name + "가 '" + GRADES.find(g => g.id === ev.grade).label +
            "'로 평가해서 " + fmt$(ev.dollars) + " 받았어요 💵"
          : "아직 평가 전이에요. 퀘스트를 열심히 해 보세요!"}</p></div>`;
   }
-
-  // 오늘 가족 일정 (반복 일정 포함)
   const todays = eventsOn(today);
-  if (todays.length) {
-    html += `<div class="card"><h3>오늘 방학 일정</h3>` +
-      todays.map(e => eventCardHtml(e, false)).join("") + `</div>`;
-  }
-  return html;
+  side += `<div class="card grow-card"><h3>🌴 오늘 방학 일정</h3>
+    <div class="scroll-list">${todays.length
+      ? todays.map(e => eventCardHtml(e, false)).join("")
+      : `<p class="muted">오늘 일정이 없어요.</p>`}</div></div>`;
+  return `<h2 class="view-title">오늘 ${dateLabel}</h2>
+  <div class="layout-today">
+    <div class="quests-col">${questKids.map(k => questCardHtml(k, today, dow)).join("")}</div>
+    <div class="side-col">${side}</div>
+  </div>`;
+}
+const GRADE_COLORS = { best: "#58cc02", good: "#1cb0f6", ok: "#ffc800",
+                       bad: "#ff9600", worst: "#ff4b4b", none: "#afafaf" };
+function evalModalHtml() {
+  const kid = modal.kid;
+  const ev = state.evaluations[evalDate + "|" + kid];
+  return `
+  <h2>⭐ ${memberOf(kid).name} 평가하기</h2>
+  <label>평가 날짜</label>
+  <input type="date" id="evalDate" value="${evalDate}">
+  <p class="muted">${me === "dad" ? "아빠 기준 금액 그대로" : "엄마 평가는 절반"} 지급돼요.
+    ${ev ? "이미 평가한 날이라 다시 누르면 차액만 조정돼요." : ""}</p>
+  <div class="grade-btns">${GRADES.map(g => {
+    const dollars = me === "dad" ? g.dollars : g.dollars / 2;
+    return `<button class="grade-btn ${ev && ev.grade === g.id ? "on" : ""}"
+      style="background:${GRADE_COLORS[g.id]}" data-eval="${kid}|${g.id}">
+      ${g.label}<small>${fmt$(dollars)}</small></button>`;
+  }).join("")}</div>
+  <button class="btn ghost" id="modalCancel">닫기</button>`;
+}
+function bindEvalModal() {
+  if (!modal || modal.type !== "eval") return;
+  const d = $("#evalDate");
+  if (d) d.addEventListener("change", () => {
+    evalDate = d.value || todayStr(); render();
+  });
+  on("[data-eval]", "click", el => {
+    const [kid, gradeId] = el.dataset.eval.split("|");
+    const grade = GRADES.find(g => g.id === gradeId);
+    const dollars = me === "dad" ? grade.dollars : grade.dollars / 2;
+    const key = evalDate + "|" + kid;
+    const prev = state.evaluations[key];
+    if (prev) state.members[kid].balance -= prev.dollars;
+    state.members[kid].balance += dollars;
+    state.evaluations[key] = { grade: gradeId, by: me, dollars };
+    markDirty(); confetti();
+    toast(memberOf(kid).name + " " + grade.label + "! " + fmt$(dollars) + " 지급했어요.");
+    modal = null;
+    render();
+  });
 }
 
+
 /* ---------------- 달력 / 일정 등록 ---------------- */
-let evForm = null;   // 열려 있는 일정 폼 값
-let evScope = null;  // 반복 일정 수정/삭제 범위 선택 {action,id,date}
+let evForm = null;
+let evScope = null;
 let gcal = { open: false, loading: false, calendars: null, checked: {},
              from: "", to: "", members: null, msg: "" };
-
 function canEditEvent(ev) {
   return isParent(me) || eventMemberIds(ev).includes(me) || ev.memberId === me;
 }
@@ -710,53 +931,51 @@ function evFormFromEvent(ev, occurrenceDate, opts) {
   };
 }
 function evFormHtml() {
-  if (!evForm) {
-    return `<button class="btn" id="openEvForm">＋ ${calSelected} 일정 추가하기</button>`;
-  }
   const f = evForm;
+  if (!f) return "";
   const heading = f.id
     ? (f.editMode === "single" ? "이 일정만 수정" : "일정 수정")
     : "새 일정 등록";
-  return `<div class="ev-form">
-    <h3>${heading}</h3>
+  return `<h2>📅 ${heading}</h2>
     <label>제목</label>
-    <input id="evfTitle" placeholder="예: 스키장 가기, 학원 보강" value="${esc(f.title)}">
+    <input id="evfTitle" placeholder="예: 스키장 가기, 학원 보강" value="${esc(f.title)}" autocomplete="off">
     <label>참여자 (여러 명 선택 가능)</label>
     <div class="chips">
       <button class="chip ${f.memberIds.length === MEMBERS.length ? "on" : ""}" data-evf-all>가족 전원</button>
       ${MEMBERS.map(m => `<button class="chip ${f.memberIds.includes(m.id) ? "on" : ""}"
         data-evf-member="${m.id}">${m.name}</button>`).join("")}
     </div>
-    <label>날짜</label>
-    <input type="date" id="evfDate" value="${f.date}">
-    <label>시간</label>
-    <div class="chips">
-      <button class="chip ${f.allDay ? "on" : ""}" data-evf-allday>종일</button>
+    <div class="row">
+      <div><label>날짜</label><input type="date" id="evfDate" value="${f.date}"></div>
+      <div><label>시간</label>
+        <div class="chips"><button class="chip ${f.allDay ? "on" : ""}" data-evf-allday>종일</button></div>
+      </div>
     </div>
     ${f.allDay ? "" : `<div class="row">
       <input type="time" id="evfStart" value="${f.start}">
-      <span style="flex:none">~</span>
+      <span class="tilde">~</span>
       <input type="time" id="evfEnd" value="${f.end}">
     </div>`}
-    <label>장소</label>
-    <input id="evfPlace" placeholder="예: 비발디파크" value="${esc(f.place)}">
-    <label>메모</label>
-    <textarea id="evfNote" placeholder="준비물 등">${esc(f.note)}</textarea>
-    <label>반복</label>
-    <select id="evfRepeat">
-      <option value="none" ${f.repeatType === "none" ? "selected" : ""}>반복 없음</option>
-      <option value="daily" ${f.repeatType === "daily" ? "selected" : ""}>매일</option>
-      <option value="weekly" ${f.repeatType === "weekly" ? "selected" : ""}>매주 (요일 선택)</option>
-      <option value="monthly" ${f.repeatType === "monthly" ? "selected" : ""}>매월 같은 날짜</option>
-    </select>
+    <div class="row">
+      <div><label>장소</label>
+        <input id="evfPlace" placeholder="예: 비발디파크" value="${esc(f.place)}" autocomplete="off"></div>
+      <div><label>반복</label>
+        <select id="evfRepeat">
+          <option value="none" ${f.repeatType === "none" ? "selected" : ""}>반복 없음</option>
+          <option value="daily" ${f.repeatType === "daily" ? "selected" : ""}>매일</option>
+          <option value="weekly" ${f.repeatType === "weekly" ? "selected" : ""}>매주 (요일 선택)</option>
+          <option value="monthly" ${f.repeatType === "monthly" ? "selected" : ""}>매월 같은 날짜</option>
+        </select></div>
+    </div>
     ${f.repeatType === "weekly" ? `<div class="chips">${DOW.map((d, i) =>
       `<button class="chip ${f.weekdays.includes(i) ? "on" : ""}" data-evf-dow="${i}">${d}요일</button>`).join("")}
     </div>` : ""}
     ${f.repeatType !== "none" ? `<label>반복 종료일 (비우면 방학 끝까지)</label>
       <input type="date" id="evfUntil" value="${f.until}">` : ""}
-    <button class="btn" id="saveEvForm">${f.id ? "수정 저장하기" : "일정 등록하기"}</button>
-    <button class="btn ghost" id="cancelEvForm">취소</button>
-  </div>`;
+    <label>메모</label>
+    <textarea id="evfNote" placeholder="준비물 등">${esc(f.note)}</textarea>
+    <button class="btn big" id="saveEvForm">${f.id ? "수정 저장하기" : "일정 등록하기"}</button>
+    <button class="btn ghost" id="modalCancel">취소</button>`;
 }
 function readEvForm() {
   if (!evForm) return;
@@ -775,13 +994,11 @@ function scopePanelHtml() {
   const ev = state.events.find(e => e.id === evScope.id);
   if (!ev) return "";
   const verb = evScope.action === "edit" ? "수정" : "삭제";
-  return `<div class="scope-panel">
-    <h3>반복 일정 ${verb}</h3>
+  return `<h2>반복 일정 ${verb}</h2>
     <p class="muted">“${esc(ev.title)}” (${evScope.date}) — 어디까지 ${verb}할까요?</p>
-    <button class="btn blue" data-scope="single">이 일정만 ${verb} (${evScope.date})</button>
-    <button class="btn" data-scope="all">반복 전체 ${verb}</button>
-    <button class="btn ghost" data-scope="cancel">취소</button>
-  </div>`;
+    <button class="btn blue big" data-scope="single">이 일정만 ${verb} (${evScope.date})</button>
+    <button class="btn big" data-scope="all">반복 전체 ${verb}</button>
+    <button class="btn ghost" data-scope="cancel">취소</button>`;
 }
 function gcalDefaultRange() {
   const starts = MEMBERS.map(m => state.vacation[m.id].start).filter(Boolean).sort();
@@ -790,34 +1007,31 @@ function gcalDefaultRange() {
   return { from: todayStr(), to: addDays(todayStr(), 60) };
 }
 function gcalPanelHtml() {
-  if (!gcal.open) {
-    return `<button class="btn purple" id="openGcal">📆 구글캘린더에서 가져오기</button>`;
-  }
-  let inner = `<h3>📆 구글캘린더에서 가져오기</h3>`;
-  if (gcal.loading) inner += `<p class="muted">불러오는 중…</p>`;
-  if (gcal.msg) inner += `<p class="muted">${esc(gcal.msg)}</p>`;
+  let inner = `<h2>📆 구글캘린더에서 가져오기</h2>
+    <p class="muted">아빠 구글캘린더 일정을 방학 달력으로 가져와요. 이미 가져온 일정은 중복으로 넣지 않아요.</p>`;
+  if (gcal.loading) inner += `<p class="muted">⏳ 불러오는 중…</p>`;
+  if (gcal.msg) inner += `<div class="notice">${esc(gcal.msg)}</div>`;
   if (gcal.calendars) {
-    inner += gcal.calendars.map(c => `
+    inner += `<div class="scroll-list modal-list">` + gcal.calendars.map(c => `
       <label class="gcal-cal">
         <input type="checkbox" data-gcal-cal="${esc(c.id)}" ${gcal.checked[c.id] ? "checked" : ""}>
         <span>${esc(c.name)}${c.isDefault ? ` <span class="badge blue">기본</span>` : ""}</span>
-      </label>`).join("");
+      </label>`).join("") + `</div>`;
     inner += `<label>가져올 기간</label>
       <div class="row">
         <input type="date" id="gcalFrom" value="${gcal.from}">
-        <span style="flex:none">~</span>
+        <span class="tilde">~</span>
         <input type="date" id="gcalTo" value="${gcal.to}">
       </div>
       <label>참여자 (가져온 일정에 표시)</label>
       <div class="chips">${MEMBERS.map(m =>
         `<button class="chip ${(gcal.members || []).includes(m.id) ? "on" : ""}"
           data-gcal-member="${m.id}">${m.name}</button>`).join("")}</div>
-      <button class="btn" id="doGcalImport" ${gcal.loading ? "disabled" : ""}>가져오기 실행</button>`;
+      <button class="btn big" id="doGcalImport" ${gcal.loading ? "disabled" : ""}>가져오기 실행</button>`;
   }
-  inner += `<button class="btn ghost" id="closeGcal">닫기</button>`;
-  return `<div class="gcal-panel">${inner}</div>`;
+  inner += `<button class="btn ghost" id="modalCancel">닫기</button>`;
+  return inner;
 }
-
 function viewCalendar() {
   const [y, mo] = calCursor.split("-").map(Number);
   const first = new Date(y, mo - 1, 1);
@@ -836,35 +1050,36 @@ function viewCalendar() {
         ? "#ff4b4b" : memberOf(ids[0]).color;
       return `<span class="dot" style="background:${color}"></span>`;
     }).join("");
+    const label = evs.length
+      ? `<div class="day-ev">${esc(evs[0].title)}${evs.length > 1 ? " +" + (evs.length - 1) : ""}</div>` : "";
     cells += `<div class="day ${ds === today ? "today" : ""} ${ds === calSelected ? "sel" : ""}"
-      data-day="${ds}">${d}<div class="dots">${dots}</div></div>`;
+      data-day="${ds}"><span class="dnum">${d}</span>${label}<div class="dots">${dots}</div></div>`;
   }
   const selEvents = eventsOn(calSelected);
-  return `
-  <h2>🌴 방학 달력</h2>
-  <div class="card">
-    <div class="cal-head">
-      <button class="btn ghost small" id="calPrev">◀</button>
-      <strong>${y}년 ${mo}월</strong>
-      <button class="btn ghost small" id="calNext">▶</button>
+  return `<h2 class="view-title">🌴 방학 달력</h2>
+  <div class="layout-calendar">
+    <div class="card cal-card">
+      <div class="cal-head">
+        <button class="btn ghost small" id="calPrev">◀</button>
+        <strong>${y}년 ${mo}월</strong>
+        <button class="btn ghost small" id="calNext">▶</button>
+      </div>
+      <div class="cal">${cells}</div>
     </div>
-    <div class="cal">${cells}</div>
-  </div>
-  <div class="card">
-    <h3>${calSelected} 일정</h3>
-    ${scopePanelHtml()}
-    ${selEvents.length
-      ? selEvents.map(e => eventCardHtml(e, true)).join("")
-      : `<p class="muted">일정이 없어요.</p>`}
-    ${evFormHtml()}
-  </div>
-  <div class="card">
-    <h3>구글캘린더 연동</h3>
-    <p class="muted">아빠 구글캘린더 일정을 방학 달력으로 가져와요. 이미 가져온 일정은 중복으로 넣지 않아요.</p>
-    ${gcalPanelHtml()}
+    <div class="side-col">
+      <div class="card grow-card">
+        <h3>${calSelected} 일정</h3>
+        <div class="scroll-list">${selEvents.length
+          ? selEvents.map(e => eventCardHtml(e, true)).join("")
+          : `<p class="muted">일정이 없어요.</p>`}</div>
+        <button class="btn big" id="openEvForm">＋ ${calSelected} 일정 추가하기</button>
+        <button class="btn purple" id="openGcal">📆 구글캘린더에서 가져오기</button>
+      </div>
+    </div>
   </div>`;
 }
 
+/* ---------------- 시간표 ---------------- */
 function editableMembers() {
   if (isParent(me)) return [me].concat(KIDS);
   return [me];
@@ -873,85 +1088,100 @@ function viewTimetable() {
   if (!ttMember || !editableMembers().includes(ttMember)) ttMember = me;
   const entries = (state.timetable[ttMember][ttDow] || []).slice()
     .sort((a, b) => a.time.localeCompare(b.time));
+  return `<h2 class="view-title">요일별 시간표 <span class="muted small">(30분 단위)</span></h2>
+  <div class="layout-tt">
+    <div class="card">
+      <h3>누구 · 무슨 요일</h3>
+      <div class="chips">${editableMembers().map(id =>
+        `<button class="chip ${ttMember === id ? "on" : ""}" data-tt-member="${id}">${memberOf(id).name}</button>`).join("")}
+      </div>
+      <div class="chips">${DOW.map((d, i) =>
+        `<button class="chip ${ttDow === i ? "on" : ""}" data-tt-dow="${i}">${d}요일</button>`).join("")}
+      </div>
+      <button class="btn big" id="openTtAdd">＋ ${memberOf(ttMember).name} ${DOW[ttDow]}요일 계획 추가</button>
+      <p class="muted">여기 넣은 계획이 오늘 탭 퀘스트로 나와요.</p>
+    </div>
+    <div class="card grow-card">
+      <h3>${memberOf(ttMember).name} · ${DOW[ttDow]}요일</h3>
+      <div class="scroll-list">${entries.length ? entries.map(e => `
+        <div class="item"><div class="grow"><div class="title">${esc(e.title)}</div>
+        <div class="meta">${esc(e.time)}부터 30분</div></div>
+        <button class="btn ghost small" data-del-tt="${e.id}">삭제</button></div>`).join("")
+        : `<p class="muted">아직 계획이 없어요. 왼쪽 버튼으로 넣어 보세요.</p>`}</div>
+    </div>
+  </div>`;
+}
+function ttAddModalHtml() {
   const times = [];
   for (let h = 6; h <= 23; h++) {
     times.push(String(h).padStart(2, "0") + ":00");
     times.push(String(h).padStart(2, "0") + ":30");
   }
-  return `
-  <h2>요일별 시간표 <span class="muted" style="font-size:14px">(30분 단위)</span></h2>
-  <div class="chips">${editableMembers().map(id =>
-    `<button class="chip ${ttMember === id ? "on" : ""}" data-tt-member="${id}">${memberOf(id).name}</button>`).join("")}
-  </div>
-  <div class="chips">${DOW.map((d, i) =>
-    `<button class="chip ${ttDow === i ? "on" : ""}" data-tt-dow="${i}">${d}요일</button>`).join("")}
-  </div>
-  <div class="card">
-    <h3>${memberOf(ttMember).name} · ${DOW[ttDow]}요일</h3>
-    ${entries.length ? entries.map(e => `
-      <div class="item"><div class="grow"><div class="title">${esc(e.title)}</div>
-      <div class="meta">${esc(e.time)}부터 30분</div></div>
-      <button class="btn ghost small" data-del-tt="${e.id}">삭제</button></div>`).join("")
-      : `<p class="muted">아직 계획이 없어요. 아래에서 넣어 보세요.</p>`}
-    <div class="row">
-      <select id="ttTime">${times.map(t => `<option>${t}</option>`).join("")}</select>
-      <input id="ttTitle" placeholder="예: 수학 숙제, 수영 학원">
-    </div>
-    <button class="btn" id="addTt">계획 추가하기</button>
-  </div>`;
+  return `<h2>🕘 계획 추가</h2>
+    <p class="muted">${memberOf(ttMember).name} · ${DOW[ttDow]}요일</p>
+    <label>시작 시간</label>
+    <select id="ttTime">${times.map(t => `<option>${t}</option>`).join("")}</select>
+    <label>내용</label>
+    <input id="ttTitle" placeholder="예: 수학 숙제, 수영 학원" autocomplete="off">
+    <button class="btn big" id="addTt">계획 추가하기</button>
+    <button class="btn ghost" id="modalCancel">취소</button>`;
 }
 
+
+/* ---------------- 상점 ---------------- */
 function viewShop() {
   const isKid = KIDS.includes(me);
-  let html = `<h2>상점</h2>`;
-  if (!isKid) {
-    html += `<p class="sub">구매는 아이 프로필로 들어가서 해요. 가격은 아래와 같아요.</p>`;
-  } else {
-    html += `<p class="sub">내 잔액 <strong>${fmt$(state.members[me].balance)}</strong> ·
-      TV·영화는 형제자매와 함께 보면 1인당 싸져요!</p>`;
-  }
-  html += `<div class="shop">` + SHOP.map(item => {
-    let priceHtml, pickHtml = "";
-    if (item.shared) {
-      priceHtml = `혼자 ${fmt$(item.shared[0])}`;
-      pickHtml = `<div class="meta">2명 각 ${fmt$(item.shared[1])} · 3명 각 ${fmt$(item.shared[2])}</div>`;
-      if (isKid) {
-        const picked = shopPick[item.id] || [me];
-        pickHtml += `<div class="chips" style="justify-content:center">` + KIDS.map(k =>
-          `<button class="chip ${picked.includes(k) ? "on" : ""}"
-            data-pick="${item.id}|${k}">${memberOf(k).name}</button>`).join("") + `</div>
-          <div class="meta">함께 볼 사람을 고르세요 (각자 ${fmt$(item.shared[picked.length - 1])})</div>`;
-      }
-    } else {
-      priceHtml = fmt$(item.price);
-      pickHtml = `<div class="meta">&nbsp;</div>`;
-    }
-    return `<div class="card">
-      <div class="emoji">${item.emoji}</div>
-      <div class="title" style="font-weight:800">${item.title}</div>
-      <div class="price">${priceHtml}</div>
-      ${pickHtml}
-      ${isKid ? `<button class="btn small" data-buy="${item.id}">구매하기</button>` : ""}
-    </div>`;
-  }).join("") + `</div>`;
-
   const myCoupons = state.coupons.filter(c =>
     isKid ? c.owners.includes(me) : true);
-  html += `<div class="card"><h3>🎟️ 쿠폰 보관함 ${isKid ? "(내 것)" : "(아이들 전체)"}</h3>`;
-  if (!myCoupons.length) html += `<p class="muted">아직 쿠폰이 없어요.</p>`;
-  myCoupons.slice().reverse().forEach(c => {
-    const usedByMe = isKid && c.used[me];
-    html += `<div class="item"><div class="grow">
-      <div class="title">${esc(c.title)}</div>
-      <div class="meta">${c.date} 구매 · ${c.owners.map(o => memberOf(o).name).join(", ")}
-      ${isKid && usedByMe ? " · 사용 완료" : ""}</div></div>
-      ${isKid && !usedByMe ? `<button class="btn ghost small" data-use-coupon="${c.id}">사용하기</button>` : ""}
-      </div>`;
-  });
-  html += `</div>`;
+  let html = `<h2 class="view-title">상점</h2>
+  <div class="layout-shop">
+    <div class="shop-main">
+      <p class="sub">${isKid
+        ? `내 잔액 <strong>${fmt$(state.members[me].balance)}</strong> · TV·영화는 형제자매와 함께 보면 1인당 싸져요!`
+        : "구매는 아이 프로필로 들어가서 해요. 가격은 아래와 같아요."}</p>
+      <div class="shop">` + SHOP.map(item => {
+    const priceHtml = item.shared
+      ? `혼자 ${fmt$(item.shared[0])} <span class="meta">· 2명 각 ${fmt$(item.shared[1])} · 3명 각 ${fmt$(item.shared[2])}</span>`
+      : fmt$(item.price);
+    return `<div class="card shop-item">
+      <div class="emoji">${item.emoji}</div>
+      <div class="title">${item.title}</div>
+      <div class="price">${priceHtml}</div>
+      ${isKid ? `<button class="btn small" data-open-buy="${item.id}">구매하기</button>` : ""}
+    </div>`;
+  }).join("") + `</div></div>
+    <details class="card fold coupons-card" open>
+      <summary>🎟️ 쿠폰 보관함 ${isKid ? "(내 것)" : "(아이들 전체)"} · ${myCoupons.length}개</summary>
+      <div class="scroll-list">${myCoupons.length ? myCoupons.slice().reverse().map(c => {
+        const usedByMe = isKid && c.used[me];
+        return `<div class="item"><div class="grow">
+          <div class="title">${esc(c.title)}</div>
+          <div class="meta">${c.date} 구매 · ${c.owners.map(o => memberOf(o).name).join(", ")}
+          ${isKid && usedByMe ? " · 사용 완료" : ""}</div></div>
+          ${isKid && !usedByMe ? `<button class="btn ghost small" data-use-coupon="${c.id}">사용하기</button>` : ""}
+        </div>`;
+      }).join("") : `<p class="muted">아직 쿠폰이 없어요.</p>`}</div>
+    </details>
+  </div>`;
   return html;
 }
+function buyModalHtml() {
+  const item = SHOP.find(i => i.id === modal.itemId);
+  const picked = shopPick[item.id] || [me];
+  const priceEach = item.shared ? item.shared[picked.length - 1] : item.price;
+  return `<h2>${item.emoji} ${item.title}</h2>
+    ${item.shared ? `<p class="muted">함께 볼 사람을 고르세요. 함께 볼수록 1인당 싸져요.</p>
+    <div class="chips center">${KIDS.map(k =>
+      `<button class="chip big-chip ${picked.includes(k) ? "on" : ""}"
+        data-pick="${item.id}|${k}">${memberOf(k).name}</button>`).join("")}</div>
+    <p class="center big-price">각자 ${fmt$(priceEach)}</p>`
+    : `<p class="center big-price">${fmt$(priceEach)}</p>`}
+    <p class="muted center">내 잔액 ${fmt$(state.members[me].balance)}</p>
+    <button class="btn big" data-buy="${item.id}">구매 확정하기</button>
+    <button class="btn ghost" id="modalCancel">취소</button>`;
+}
 
+/* ---------------- 은행 ---------------- */
 function savingStatus(s) {
   const elapsed = daysBetween(s.start, todayStr());
   const matured = elapsed >= s.days;
@@ -962,116 +1192,109 @@ function savingStatus(s) {
 }
 function viewBank() {
   const isKid = KIDS.includes(me);
-  let html = `<h2>우리집 은행 🏦</h2>
-    <p class="sub">적금에 넣고 만기까지 기다리면 이자와 인내 배지를 받아요.
-    중간에 깨면 하루 0.1% 이자만 받아요.</p>`;
-  if (isKid) {
-    html += `<div class="card"><h3>적금 가입하기 (잔액 ${fmt$(state.members[me].balance)})</h3>
-      <label>금액 ($)</label>
-      <input id="saveAmount" type="number" min="1" placeholder="예: 20">
-      <label>기간</label>
-      <select id="savePlan">${SAVING_PLANS.map((p, i) =>
-        `<option value="${i}">${p.days}일 · 이자 ${p.rate * 100}%</option>`).join("")}</select>
-      <button class="btn" id="doSave">적금 가입하기</button></div>`;
-  }
   const mine = state.savings.filter(s => isKid ? s.memberId === me : true);
-  html += `<div class="card"><h3>${isKid ? "내 적금" : "아이들 적금"}</h3>`;
-  if (!mine.length) html += `<p class="muted">아직 적금이 없어요.</p>`;
-  mine.slice().reverse().forEach(s => {
-    const st = savingStatus(s);
-    html += `<div class="item"><div class="grow">
-      <div class="title">${memberOf(s.memberId).name} · ${fmt$(s.amount)} · ${s.days}일 적금</div>
-      <div class="meta">${s.start} 가입 · ${s.status === "closed"
-        ? "해지 완료"
-        : st.matured
-          ? "만기! 이자 " + fmt$(st.interest) + " + 인내 보너스 $1"
-          : st.elapsed + "일째 · 만기까지 " + (s.days - st.elapsed) +
-            "일 · 지금 깨면 이자 " + fmt$(st.interest)}</div></div>
-      ${isKid && s.status === "open"
-        ? `<button class="btn ${st.matured ? "" : "ghost"} small" data-close-saving="${s.id}">
-             ${st.matured ? "만기 받기 🎉" : "중도 해지"}</button>` : ""}
-      </div>`;
-  });
-  html += `</div>`;
   const badgeKids = isKid ? [me] : KIDS;
-  badgeKids.forEach(k => {
-    const badges = state.members[k].badges || [];
-    if (badges.length) {
-      html += `<div class="card"><h3>${memberOf(k).name}의 인내 배지</h3>
-        <div class="stickers">${"🏅".repeat(badges.length)}</div>
-        <p class="muted">적금 만기 ${badges.length}번 달성!</p></div>`;
-    }
-  });
-  return html;
+  return `<h2 class="view-title">우리집 은행 🏦</h2>
+  <div class="layout-bank">
+    <div class="card">
+      <h3>적금이란?</h3>
+      <p class="muted">적금에 넣고 만기까지 기다리면 이자와 인내 배지를 받아요.
+      중간에 깨면 하루 0.1% 이자만 받아요.</p>
+      <div class="plan-list">${SAVING_PLANS.map(p =>
+        `<div class="plan"><strong>${p.days}일</strong><span>이자 ${p.rate * 100}%</span></div>`).join("")}
+      </div>
+      ${isKid ? `<button class="btn big" id="openBankSave">적금 가입하기 (잔액 ${fmt$(state.members[me].balance)})</button>` : ""}
+      ${badgeKids.map(k => {
+        const badges = state.members[k].badges || [];
+        return badges.length ? `<details class="fold inner-fold">
+          <summary>🏅 ${memberOf(k).name}의 인내 배지 ${badges.length}개</summary>
+          <div class="stickers">${"🏅".repeat(badges.length)}</div></details>` : "";
+      }).join("")}
+    </div>
+    <div class="card grow-card">
+      <h3>${isKid ? "내 적금" : "아이들 적금"}</h3>
+      <div class="scroll-list">${mine.length ? mine.slice().reverse().map(s => {
+        const st = savingStatus(s);
+        return `<div class="item"><div class="grow">
+          <div class="title">${memberOf(s.memberId).name} · ${fmt$(s.amount)} · ${s.days}일 적금</div>
+          <div class="meta">${s.start} 가입 · ${s.status === "closed"
+            ? "해지 완료"
+            : st.matured
+              ? "만기! 이자 " + fmt$(st.interest) + " + 인내 보너스 $1"
+              : st.elapsed + "일째 · 만기까지 " + (s.days - st.elapsed) +
+                "일 · 지금 깨면 이자 " + fmt$(st.interest)}</div>
+          ${s.status === "open" && !st.matured
+            ? `<div class="progress"><div style="width:${Math.min(100, st.elapsed / s.days * 100)}%"></div></div>` : ""}
+          </div>
+          ${isKid && s.status === "open"
+            ? `<button class="btn ${st.matured ? "" : "ghost"} small" data-close-saving="${s.id}">
+                 ${st.matured ? "만기 받기 🎉" : "중도 해지"}</button>` : ""}
+        </div>`;
+      }).join("") : `<p class="muted">아직 적금이 없어요.</p>`}</div>
+    </div>
+  </div>`;
+}
+function bankSaveModalHtml() {
+  return `<h2>🏦 적금 가입하기</h2>
+    <p class="muted">잔액 ${fmt$(state.members[me].balance)}</p>
+    <label>금액 ($)</label>
+    <input id="saveAmount" type="number" min="1" placeholder="예: 20" autocomplete="off">
+    <label>기간</label>
+    <select id="savePlan">${SAVING_PLANS.map((p, i) =>
+      `<option value="${i}">${p.days}일 · 이자 ${p.rate * 100}%</option>`).join("")}</select>
+    <button class="btn big" id="doSave">적금 가입하기</button>
+    <button class="btn ghost" id="modalCancel">취소</button>`;
 }
 
+/* ---------------- 가족 ---------------- */
 function viewFamily() {
-  let html = `<h2>우리 가족</h2>
-    <button class="btn blue" id="shareBtn2">📤 가족에게 공유하기</button>`;
-
-  // 방학·개학일
-  html += `<div class="card"><h3>🌴 방학 · 개학일</h3>`;
+  let vac = `<div class="card grow-card"><h3>🌴 방학 · 개학일</h3><div class="scroll-list">`;
   MEMBERS.forEach(m => {
     const v = state.vacation[m.id];
     const canEdit = me === m.id || (isParent(me) && KIDS.includes(m.id));
-    html += `<div class="item"><div class="grow">
-      <div class="title">${m.name} <span class="dday">${ddayText(m.id)}</span></div>
-      <div class="meta">${v.start || "방학일 미정"} ~ ${v.end || "개학일 미정"}</div></div></div>`;
-    if (canEdit) {
-      html += `<div class="row">
-        <input type="date" id="vacStart-${m.id}" value="${v.start}">
-        <input type="date" id="vacEnd-${m.id}" value="${v.end}">
-        <button class="btn small" style="flex:none" data-save-vac="${m.id}">저장</button>
-      </div>`;
-    }
+    vac += `<div class="item">
+      <span class="dot" style="background:${m.color}"></span>
+      <div class="grow"><div class="title">${m.name} <span class="dday">${ddayText(m.id)}</span></div>
+      <div class="meta">${v.start || "방학일 미정"} ~ ${v.end || "개학일 미정"}</div></div>
+      ${canEdit ? `<button class="btn ghost small" data-open-vac="${m.id}">수정</button>` : ""}
+    </div>`;
   });
-  html += `</div>`;
+  vac += `</div>
+    <button class="btn blue" id="shareBtn2">📤 가족에게 공유하기</button>
+    <button class="btn ghost" id="openSettings">⚙️ 설정</button></div>`;
 
-  // 공동 목표
-  html += `<div class="card"><h3>🎯 형제자매 공동 목표</h3>`;
-  if (!state.goals.length) html += `<p class="muted">셋이 함께 모아서 여는 목표를 만들어 보세요.</p>`;
+  let goals = `<div class="card grow-card"><h3>🎯 형제자매 공동 목표</h3><div class="scroll-list">`;
+  if (!state.goals.length) goals += `<p class="muted">셋이 함께 모아서 여는 목표를 만들어 보세요.</p>`;
   state.goals.forEach(g => {
     const sum = KIDS.reduce((a, k) => a + (g.contributions[k] || 0), 0);
     const pct = Math.min(100, g.target ? sum / g.target * 100 : 0);
-    html += `<div class="item"><div class="grow">
+    goals += `<div class="item"><div class="grow">
       <div class="title">${esc(g.title)} ${sum >= g.target ? "🎉 달성!" : ""}</div>
       <div class="meta">${fmt$(sum)} / ${fmt$(g.target)} ·
         ${KIDS.map(k => memberOf(k).name + " " + fmt$(g.contributions[k] || 0)).join(" · ")}</div>
       <div class="progress"><div style="width:${pct}%"></div></div></div>
-      ${isParent(me) ? `<button class="btn ghost small" data-del-goal="${g.id}">삭제·환불</button>` : ""}
-      </div>`;
-    if (KIDS.includes(me) && sum < g.target) {
-      html += `<div class="row">
-        <input type="number" min="1" id="goalAmt-${g.id}" placeholder="보탤 금액 $">
-        <button class="btn small" style="flex:none" data-contrib="${g.id}">보태기</button>
-      </div>`;
-    }
+      <div class="actions-col">
+        ${KIDS.includes(me) && sum < g.target
+          ? `<button class="btn small" data-open-contrib="${g.id}">보태기</button>` : ""}
+        ${isParent(me) ? `<button class="btn ghost small" data-del-goal="${g.id}">삭제·환불</button>` : ""}
+      </div></div>`;
   });
-  if (isParent(me)) {
-    html += `<label>새 공동 목표</label>
-      <input id="goalTitle" placeholder="예: 가족 외식, 스키장 가기">
-      <div class="row">
-        <input type="number" min="1" id="goalTarget" placeholder="목표 금액 $">
-        <button class="btn small" style="flex:none" id="addGoal">만들기</button>
-      </div>`;
-  }
-  html += `</div>`;
+  goals += `</div>${isParent(me)
+    ? `<button class="btn big" id="openGoalAdd">＋ 새 공동 목표 만들기</button>` : ""}</div>`;
 
-  // 칭찬 스티커
-  html += `<div class="card"><h3>⭐ 칭찬 스티커판</h3>`;
+  let stickers = `<div class="card"><h3>⭐ 칭찬 스티커판</h3>`;
   KIDS.forEach(k => {
     const list = state.stickers.filter(s => s.memberId === k);
-    html += `<div class="item"><div class="grow">
+    stickers += `<div class="item"><div class="grow">
       <div class="title">${memberOf(k).name} <span class="muted">${list.length}개</span></div>
-      <div class="stickers">${list.slice(-20).map(s => esc(s.emoji)).join("") || "<span class='muted' style='font-size:14px'>아직 없어요</span>"}</div>
-      </div>
+      <div class="stickers">${list.slice(-20).map(s => esc(s.emoji)).join("") ||
+        "<span class='muted small'>아직 없어요</span>"}</div></div>
       ${isParent(me) ? `<button class="btn small" data-sticker="${k}">스티커 주기</button>` : ""}
-      </div>`;
+    </div>`;
   });
-  html += `</div>`;
+  stickers += `</div>`;
 
-  // 주간 리포트
-  html += `<div class="card"><h3>📊 주간 가족 리포트 (최근 7일)</h3>`;
+  let report = `<details class="card fold"><summary>📊 주간 가족 리포트 (최근 7일)</summary>`;
   KIDS.forEach(k => {
     let evalCount = 0, dollars = 0, checks = 0;
     for (let i = 0; i < 7; i++) {
@@ -1081,33 +1304,111 @@ function viewFamily() {
       checks += Object.keys(state.checks).filter(key =>
         key.startsWith(ds + "|" + k + "|") && state.checks[key]).length;
     }
-    const stickers = state.stickers.filter(s =>
+    const st = state.stickers.filter(s =>
       s.memberId === k && daysBetween(s.date, todayStr()) < 7).length;
-    html += `<div class="item"><div class="grow">
+    report += `<div class="item"><div class="grow">
       <div class="title">${memberOf(k).name}</div>
       <div class="meta">퀘스트 체크 ${checks}개 · 평가 ${evalCount}일 ·
-        받은 달러 ${fmt$(dollars)} · 칭찬 스티커 ${stickers}개 ·
+        받은 달러 ${fmt$(dollars)} · 칭찬 스티커 ${st}개 ·
         잔액 ${fmt$(state.members[k].balance)}</div></div></div>`;
   });
-  html += `</div>`;
+  report += `</details>`;
 
-  // 설정
-  html += `<div class="card"><h3>⚙️ 설정</h3>`;
+  return `<h2 class="view-title">우리 가족</h2>
+  <div class="layout-family">
+    <div class="fam-col">${vac}</div>
+    <div class="fam-col">${goals}</div>
+    <div class="fam-col">${stickers}${report}</div>
+  </div>`;
+}
+function vacEditModalHtml() {
+  const m = memberOf(modal.memberId);
+  const v = state.vacation[m.id];
+  return `<h2>🌴 ${m.name} 방학 · 개학일</h2>
+    <label>방학 시작일</label>
+    <input type="date" id="vacStart" value="${v.start}">
+    <label>개학일 (방학 마지막 날)</label>
+    <input type="date" id="vacEnd" value="${v.end}">
+    <button class="btn big" id="saveVac">저장하기</button>
+    <button class="btn ghost" id="modalCancel">취소</button>`;
+}
+function goalAddModalHtml() {
+  return `<h2>🎯 새 공동 목표</h2>
+    <label>목표 이름</label>
+    <input id="goalTitle" placeholder="예: 가족 외식, 스키장 가기" autocomplete="off">
+    <label>목표 금액 ($)</label>
+    <input id="goalTarget" type="number" min="1" placeholder="예: 100" autocomplete="off">
+    <button class="btn big" id="addGoal">만들기</button>
+    <button class="btn ghost" id="modalCancel">취소</button>`;
+}
+function contribModalHtml() {
+  const g = state.goals.find(x => x.id === modal.goalId);
+  if (!g) return "";
+  const sum = KIDS.reduce((a, k) => a + (g.contributions[k] || 0), 0);
+  return `<h2>🎯 ${esc(g.title)}</h2>
+    <p class="muted">지금 ${fmt$(sum)} / ${fmt$(g.target)} · 내 잔액 ${fmt$(state.members[me].balance)}</p>
+    <label>보탤 금액 ($)</label>
+    <input id="goalAmt" type="number" min="1" placeholder="예: 5" autocomplete="off">
+    <button class="btn big" id="doContrib">보태기</button>
+    <button class="btn ghost" id="modalCancel">취소</button>`;
+}
+function settingsModalHtml() {
+  let html = `<h2>⚙️ 설정</h2>
+    <p class="muted">앱 버전 ${APP_VERSION}</p>
+    <button class="btn ghost" id="soundToggle">${soundOn ? "🔊 소리 끄기" : "🔇 소리 켜기"}</button>`;
   if (me === "dad") {
-    html += `<p class="muted">PIN을 잊은 가족이 있으면 초기화할 수 있어요. 다음 입장 때 새로 정하게 돼요.</p>
+    html += `<label>PIN 초기화 (잊은 가족용)</label>
+      <p class="muted">초기화하면 다음 입장 때 새로 정하게 돼요.</p>
       <div class="chips">${MEMBERS.filter(m => m.id !== "dad").map(m =>
         `<button class="chip" data-reset-pin="${m.id}">${m.name} PIN 초기화</button>`).join("")}</div>`;
   }
   if (apiUrl && !localMode) {
-    html += `<p class="muted">서버 연결됨. 공유 링크를 받은 가족은 자동으로 연결돼요.</p>
+    html += `<label>서버 연결</label>
+      <p class="muted">서버 연결됨. 공유 링크를 받은 가족은 자동으로 연결돼요.</p>
       <button class="btn ghost" id="retrySync">지금 다시 동기화하기</button>`;
   } else {
-    html += `<p class="muted">지금은 이 기기에만 저장 중이에요. 서버를 연결하면 가족과 동기화돼요.</p>
-      <input id="apiInput2" placeholder="Apps Script 배포 URL">
+    html += `<label>서버 연결</label>
+      <p class="muted">지금은 이 기기에만 저장 중이에요. 서버를 연결하면 가족과 동기화돼요.</p>
+      <input id="apiInput2" placeholder="Apps Script 배포 URL" autocomplete="off">
       <button class="btn" id="saveApi2">서버 연결하기</button>`;
   }
-  html += `</div>`;
+  html += `<button class="btn ghost" id="modalCancel">닫기</button>`;
   return html;
+}
+
+function bindCodeModal() {
+  on("#openCodeModal", "click", () =>
+    openModal({ type: "code", mode: bootStage === "initCode" ? "init" : "enter" }));
+  on("#doInit", "click", async () => {
+    const c1 = $("#code1").value.trim(), c2 = $("#code2").value.trim();
+    if (c1.length < 4) { toast("가족 코드는 4자 이상으로 정해 주세요."); sndError(); return; }
+    if (c1 !== c2) { toast("두 번 입력한 코드가 달라요."); sndError(); return; }
+    try {
+      const r = await apiPost({ action: "init", code: c1 });
+      if (r.ok) {
+        familyCode = c1; LS.set("fvp_code", c1);
+        serverVersion = r.version; state = defaultState();
+        markDirty();
+        setSync("ok", "서버와 연결됨");
+        toast("가족 코드를 정했어요. 이제 공유 버튼으로 가족에게 링크를 보내세요.");
+        modal = null; bootStage = "profiles"; render();
+      } else if (r.error === "already_initialized") {
+        bootError = "이미 가족 코드가 정해져 있어요. 그 코드를 입력해 주세요.";
+        bootStage = "enterCode"; modal = { type: "code", mode: "enter" }; render();
+      } else toast("설정에 실패했어요. 다시 시도해 주세요.");
+    } catch (e) { toast("서버 연결에 실패했어요."); }
+  });
+  on("#doEnterCode", "click", async () => {
+    const code = $("#code1").value.trim();
+    if (!code) { toast("가족 코드를 입력해 주세요."); return; }
+    familyCode = code; LS.set("fvp_code", code);
+    bootError = ""; modal = null; bootStage = "loading"; render();
+    try { await loadFromServer(); }
+    catch (e) {
+      bootError = "서버에 연결하지 못했어요.";
+      bootStage = "enterCode"; modal = { type: "code", mode: "enter" }; render();
+    }
+  });
 }
 
 /* ---------------- 이벤트 ---------------- */
@@ -1116,19 +1417,17 @@ function on(sel, ev, fn) {
 }
 function bind() {
   on("#shareBtn, #shareBtn2", "click", shareApp);
-  on("[data-profile]", "click", el => {
-    pinTarget = el.dataset.profile; render();
-    const c = $("#pinCard"); if (c) c.scrollIntoView({ behavior: "smooth" });
-    const i = $("#pinInput"); if (i) i.focus();
+  on("[data-profile]", "click", el => openPinModal(el.dataset.profile));
+  on("#logout", "click", () => { me = null; modal = null; bootStage = "profiles"; render(); });
+  on("#soundBtn", "click", () => {
+    soundOn = !soundOn; LS.set("fvp_sound", soundOn ? "on" : "off");
+    if (soundOn) sndPop();
+    render();
   });
-  on("#doPin", "click", submitPin);
-  on("#cancelPin", "click", () => { pinTarget = null; render(); });
-  on("#logout", "click", () => { me = null; bootStage = "profiles"; render(); });
-  on("[data-tab]", "click", el => { tab = el.dataset.tab; render(); window.scrollTo(0, 0); });
+  on("[data-tab]", "click", el => { tab = el.dataset.tab; modal = null; render(); });
 
-  on("#saveApi, #saveApi2", "click", async () => {
-    const input = $("#apiInput") || $("#apiInput2");
-    const url = (input.value || "").trim();
+  on("#saveApi", "click", async () => {
+    const url = ($("#apiInput").value || "").trim();
     if (!/^https:\/\/script\.google\.com\//.test(url)) {
       toast("Apps Script 배포 URL(https://script.google.com/…)을 붙여넣어 주세요.");
       return;
@@ -1145,114 +1444,36 @@ function bind() {
     setSync("local", "이 기기에만 저장 중 (서버 미연결)");
     bootStage = "profiles"; render();
   });
-  on("#doInit", "click", async () => {
-    const c1 = $("#code1").value.trim(), c2 = $("#code2").value.trim();
-    if (c1.length < 4) { toast("가족 코드는 4자 이상으로 정해 주세요."); return; }
-    if (c1 !== c2) { toast("두 번 입력한 코드가 달라요."); return; }
-    try {
-      const r = await apiPost({ action: "init", code: c1 });
-      if (r.ok) {
-        familyCode = c1; LS.set("fvp_code", c1);
-        serverVersion = r.version; state = defaultState();
-        markDirty(); // 초기 상태를 서버에 저장
-        setSync("ok", "서버와 연결됨");
-        toast("가족 코드를 정했어요. 이제 공유 버튼으로 가족에게 링크를 보내세요.");
-        bootStage = "profiles"; render();
-      } else if (r.error === "already_initialized") {
-        bootError = "이미 가족 코드가 정해져 있어요. 그 코드를 입력해 주세요.";
-        bootStage = "enterCode"; render();
-      } else toast("설정에 실패했어요. 다시 시도해 주세요.");
-    } catch (e) { toast("서버 연결에 실패했어요."); }
-  });
-  on("#doEnterCode", "click", async () => {
-    const code = $("#codeInput").value.trim();
-    if (!code) { toast("가족 코드를 입력해 주세요."); return; }
-    familyCode = code; LS.set("fvp_code", code);
-    bootError = ""; bootStage = "loading"; render();
-    try { await loadFromServer(); }
-    catch (e) {
-      bootError = "서버에 연결하지 못했어요.";
-      bootStage = "enterCode"; render();
-    }
-  });
-  on("#retrySync", "click", async () => {
-    dirty = true; await saveToServer(); render();
-  });
 
   // 오늘
   on("[data-check]", "click", el => {
     const key = el.dataset.check;
     state.checks[key] = !state.checks[key];
-    if (state.checks[key]) beep(990, 0.12);
+    if (state.checks[key]) sndSuccess(); else sndClick();
     markDirty(); render();
   });
-  const evalDateInput = $("#evalDate");
-  if (evalDateInput) evalDateInput.addEventListener("change", () => {
-    evalDate = evalDateInput.value || todayStr(); render();
-  });
-  on("[data-eval]", "click", el => {
-    const [kid, gradeId] = el.dataset.eval.split("|");
-    const grade = GRADES.find(g => g.id === gradeId);
-    const dollars = me === "dad" ? grade.dollars : grade.dollars / 2;
-    const key = evalDate + "|" + kid;
-    const prev = state.evaluations[key];
-    if (prev) state.members[kid].balance -= prev.dollars; // 재평가 시 차액 조정
-    state.members[kid].balance += dollars;
-    state.evaluations[key] = { grade: gradeId, by: me, dollars };
-    markDirty(); confetti();
-    toast(memberOf(kid).name + " " + grade.label + "! " + fmt$(dollars) + " 지급했어요.");
-    render();
-  });
+  on("[data-open-eval]", "click", el =>
+    openModal({ type: "eval", kid: el.dataset.openEval }));
 
-  // 달력 / 일정 등록
-  on("#calPrev", "click", () => { shiftMonth(-1); });
-  on("#calNext", "click", () => { shiftMonth(1); });
-  on("[data-day]", "click", el => {
-    calSelected = el.dataset.day;
-    if (evForm && !evForm.id) evForm.date = calSelected;
-    render();
+  // 달력
+  on("#calPrev", "click", () => shiftMonth(-1));
+  on("#calNext", "click", () => shiftMonth(1));
+  on("[data-day]", "click", el => { calSelected = el.dataset.day; render(); });
+  on("#openEvForm", "click", () => {
+    evForm = blankEvForm(calSelected); evScope = null;
+    openModal({ type: "evForm" });
   });
-  on("#openEvForm", "click", () => { evForm = blankEvForm(calSelected); evScope = null; render(); });
-  on("#cancelEvForm", "click", () => { evForm = null; render(); });
-  on("[data-evf-member]", "click", el => {
-    readEvForm();
-    const id = el.dataset.evfMember;
-    evForm.memberIds = evForm.memberIds.includes(id)
-      ? evForm.memberIds.filter(x => x !== id)
-      : evForm.memberIds.concat(id);
-    render();
-  });
-  on("[data-evf-all]", "click", () => {
-    readEvForm();
-    evForm.memberIds = evForm.memberIds.length === MEMBERS.length
-      ? [me] : MEMBERS.map(m => m.id);
-    render();
-  });
-  on("[data-evf-allday]", "click", () => {
-    readEvForm();
-    evForm.allDay = !evForm.allDay;
-    if (!evForm.allDay && !evForm.start) { evForm.start = "10:00"; evForm.end = "11:00"; }
-    render();
-  });
-  on("[data-evf-dow]", "click", el => {
-    readEvForm();
-    const d = Number(el.dataset.evfDow);
-    evForm.weekdays = evForm.weekdays.includes(d)
-      ? evForm.weekdays.filter(x => x !== d)
-      : evForm.weekdays.concat(d).sort();
-    render();
-  });
-  const repeatSel = $("#evfRepeat");
-  if (repeatSel) repeatSel.addEventListener("change", () => {
-    readEvForm(); render();
-  });
-  on("#saveEvForm", "click", saveEvForm);
   on("[data-edit-event]", "click", el => {
     const [id, date] = el.dataset.editEvent.split("|");
     const ev = state.events.find(e => e.id === id);
     if (!ev) return;
-    if (isRecurring(ev)) { evScope = { action: "edit", id, date }; evForm = null; render(); }
-    else { evForm = evFormFromEvent(ev, date); evScope = null; render(); }
+    if (isRecurring(ev)) {
+      evScope = { action: "edit", id, date }; evForm = null;
+      openModal({ type: "evScope" });
+    } else {
+      evForm = evFormFromEvent(ev, date); evScope = null;
+      openModal({ type: "evForm" });
+    }
   });
   on("[data-copy-event]", "click", el => {
     const [id, date] = el.dataset.copyEvent.split("|");
@@ -1261,63 +1482,28 @@ function bind() {
     evForm = evFormFromEvent(ev, date, { asNew: true });
     evScope = null;
     toast("복제했어요. 날짜·내용을 확인하고 등록하세요.");
-    render();
+    openModal({ type: "evForm" });
   });
   on("[data-del-event]", "click", el => {
     const [id, date] = el.dataset.delEvent.split("|");
     const ev = state.events.find(e => e.id === id);
     if (!ev) return;
-    if (isRecurring(ev)) { evScope = { action: "delete", id, date }; evForm = null; render(); }
-    else if (confirm("“" + ev.title + "” 일정을 삭제할까요?")) {
-      state.events = state.events.filter(e => e.id !== id);
-      markDirty(); toast("일정을 삭제했어요."); render();
+    if (isRecurring(ev)) {
+      evScope = { action: "delete", id, date }; evForm = null;
+      openModal({ type: "evScope" });
+    } else {
+      confirmModal("“" + ev.title + "” 일정을 삭제할까요?", () => {
+        state.events = state.events.filter(e => e.id !== id);
+        markDirty(); toast("일정을 삭제했어요."); render();
+      }, "삭제하기");
     }
   });
-  on("[data-scope]", "click", el => {
-    const scope = el.dataset.scope;
-    if (!evScope || scope === "cancel") { evScope = null; render(); return; }
-    const { action, id, date } = evScope;
-    const ev = state.events.find(e => e.id === id);
-    evScope = null;
-    if (!ev) { render(); return; }
-    if (action === "edit") {
-      evForm = evFormFromEvent(ev, date, { editMode: scope });
-      render();
-    } else if (scope === "single") {
-      ev.exceptions = (ev.exceptions || []).concat(date);
-      markDirty(); toast(date + " 일정만 삭제했어요."); render();
-    } else if (confirm("“" + ev.title + "” 반복 일정을 전부 삭제할까요?")) {
-      state.events = state.events.filter(e => e.id !== id);
-      markDirty(); toast("반복 일정을 전부 삭제했어요."); render();
-    } else render();
-  });
-
-  // 구글캘린더 가져오기
   on("#openGcal", "click", openGcal);
-  on("#closeGcal", "click", () => { gcal.open = false; render(); });
-  on("[data-gcal-cal]", "change", el => {
-    gcal.checked[el.dataset.gcalCal] = el.checked;
-  });
-  on("[data-gcal-member]", "click", el => {
-    const id = el.dataset.gcalMember;
-    gcal.members = (gcal.members || []).includes(id)
-      ? gcal.members.filter(x => x !== id)
-      : (gcal.members || []).concat(id);
-    if ($("#gcalFrom")) { gcal.from = $("#gcalFrom").value; gcal.to = $("#gcalTo").value; }
-    render();
-  });
-  on("#doGcalImport", "click", doGcalImport);
 
   // 시간표
   on("[data-tt-member]", "click", el => { ttMember = el.dataset.ttMember; render(); });
   on("[data-tt-dow]", "click", el => { ttDow = Number(el.dataset.ttDow); render(); });
-  on("#addTt", "click", () => {
-    const title = $("#ttTitle").value.trim();
-    if (!title) { toast("계획 내용을 입력해 주세요."); return; }
-    state.timetable[ttMember][ttDow].push(
-      { id: uid(), time: $("#ttTime").value, title });
-    markDirty(); beep(880, 0.1); render();
-  });
+  on("#openTtAdd", "click", () => openModal({ type: "ttAdd" }));
   on("[data-del-tt]", "click", el => {
     state.timetable[ttMember][ttDow] =
       state.timetable[ttMember][ttDow].filter(e => e.id !== el.dataset.delTt);
@@ -1325,91 +1511,55 @@ function bind() {
   });
 
   // 상점
-  on("[data-pick]", "click", el => {
-    const [itemId, kid] = el.dataset.pick.split("|");
-    let picked = shopPick[itemId] || [me];
-    if (picked.includes(kid)) {
-      if (kid === me) { toast("구매하는 본인은 빠질 수 없어요."); return; }
-      picked = picked.filter(k => k !== kid);
-    } else picked = picked.concat(kid);
-    shopPick[itemId] = picked;
-    render();
-  });
-  on("[data-buy]", "click", el => buyItem(el.dataset.buy));
+  on("[data-open-buy]", "click", el =>
+    openModal({ type: "buy", itemId: el.dataset.openBuy }));
   on("[data-use-coupon]", "click", el => {
     const c = state.coupons.find(x => x.id === el.dataset.useCoupon);
-    if (c) { c.used[me] = true; markDirty(); toast("쿠폰을 사용했어요. 즐겁게 보세요!"); render(); }
+    if (c) {
+      c.used[me] = true; markDirty(); sndSuccess();
+      toast("쿠폰을 사용했어요. 즐겁게 보세요!"); render();
+    }
   });
 
   // 은행
-  on("#doSave", "click", () => {
-    const amount = Number($("#saveAmount").value);
-    const plan = SAVING_PLANS[Number($("#savePlan").value)];
-    if (!amount || amount <= 0) { toast("금액을 입력해 주세요."); return; }
-    if (state.members[me].balance < amount) { toast("잔액이 부족해요."); return; }
-    state.members[me].balance -= amount;
-    state.savings.push({
-      id: uid(), memberId: me, amount, days: plan.days, rate: plan.rate,
-      start: todayStr(), status: "open"
-    });
-    markDirty(); confetti();
-    toast(plan.days + "일 적금에 " + fmt$(amount) + " 넣었어요!");
-    render();
-  });
+  on("#openBankSave", "click", () => openModal({ type: "bankSave" }));
   on("[data-close-saving]", "click", el => {
     const s = state.savings.find(x => x.id === el.dataset.closeSaving);
     if (!s || s.status !== "open") return;
     const st = savingStatus(s);
-    if (!st.matured && !confirm("아직 만기가 아니에요. 지금 깨면 이자는 " +
-        fmt$(st.interest) + "만 받아요. 해지할까요?")) return;
-    let payout = s.amount + st.interest;
-    if (st.matured) {
-      payout += 1; // 인내 보너스
-      state.members[me].badges.push(todayStr());
-      confetti();
-    }
-    state.members[me].balance += payout;
-    s.status = "closed";
-    markDirty();
-    toast(fmt$(payout) + " 받았어요!" + (st.matured ? " 인내 배지도 받았어요 🏅" : ""));
-    render();
+    const doClose = () => {
+      let payout = s.amount + st.interest;
+      if (st.matured) {
+        payout += 1;
+        state.members[me].badges.push(todayStr());
+        confetti();
+      }
+      state.members[me].balance += payout;
+      s.status = "closed";
+      markDirty();
+      toast(fmt$(payout) + " 받았어요!" + (st.matured ? " 인내 배지도 받았어요 🏅" : ""));
+      render();
+    };
+    if (!st.matured) {
+      confirmModal("아직 만기가 아니에요. 지금 깨면 이자는 " +
+        fmt$(st.interest) + "만 받아요. 해지할까요?", doClose, "해지하기");
+    } else doClose();
   });
 
   // 가족
-  on("[data-save-vac]", "click", el => {
-    const id = el.dataset.saveVac;
-    state.vacation[id] = {
-      start: $("#vacStart-" + id).value, end: $("#vacEnd-" + id).value
-    };
-    markDirty(); toast(memberOf(id).name + " 방학·개학일을 저장했어요."); render();
-  });
-  on("#addGoal", "click", () => {
-    const title = $("#goalTitle").value.trim();
-    const target = Number($("#goalTarget").value);
-    if (!title || !target) { toast("목표 이름과 금액을 입력해 주세요."); return; }
-    state.goals.push({ id: uid(), title, target, contributions: {} });
-    markDirty(); render();
-  });
-  on("[data-contrib]", "click", el => {
-    const g = state.goals.find(x => x.id === el.dataset.contrib);
-    const amount = Number($("#goalAmt-" + g.id).value);
-    if (!amount || amount <= 0) { toast("금액을 입력해 주세요."); return; }
-    if (state.members[me].balance < amount) { toast("잔액이 부족해요."); return; }
-    state.members[me].balance -= amount;
-    g.contributions[me] = (g.contributions[me] || 0) + amount;
-    const sum = KIDS.reduce((a, k) => a + (g.contributions[k] || 0), 0);
-    markDirty();
-    if (sum >= g.target) { confetti(); toast("공동 목표 달성! 🎉 " + g.title); }
-    else toast(fmt$(amount) + " 보탰어요!");
-    render();
-  });
+  on("[data-open-vac]", "click", el =>
+    openModal({ type: "vacEdit", memberId: el.dataset.openVac }));
+  on("#openGoalAdd", "click", () => openModal({ type: "goalAdd" }));
+  on("[data-open-contrib]", "click", el =>
+    openModal({ type: "contrib", goalId: el.dataset.openContrib }));
   on("[data-del-goal]", "click", el => {
     const g = state.goals.find(x => x.id === el.dataset.delGoal);
-    if (g) KIDS.forEach(k => {
-      state.members[k].balance += g.contributions[k] || 0;
-    });
-    state.goals = state.goals.filter(x => x.id !== el.dataset.delGoal);
-    markDirty(); toast("목표를 지우고 보탠 돈을 돌려줬어요."); render();
+    if (!g) return;
+    confirmModal("“" + g.title + "” 목표를 지우고 보탠 돈을 돌려줄까요?", () => {
+      KIDS.forEach(k => { state.members[k].balance += g.contributions[k] || 0; });
+      state.goals = state.goals.filter(x => x.id !== g.id);
+      markDirty(); toast("목표를 지우고 보탠 돈을 돌려줬어요."); render();
+    }, "삭제·환불");
   });
   on("[data-sticker]", "click", el => {
     const emojis = ["⭐", "🌟", "💖", "🏆", "🌈", "🍀"];
@@ -1421,12 +1571,186 @@ function bind() {
     toast(memberOf(el.dataset.sticker).name + "에게 칭찬 스티커 " + emoji);
     render();
   });
-  on("[data-reset-pin]", "click", el => {
-    const id = el.dataset.resetPin;
-    if (!confirm(memberOf(id).name + " PIN을 초기화할까요? 다음 입장 때 새로 정하게 돼요.")) return;
-    state.members[id].pinHash = "";
-    markDirty(); toast(memberOf(id).name + " PIN을 초기화했어요."); render();
-  });
+  on("#openSettings", "click", () => openModal({ type: "settings" }));
+}
+
+/* 모달 안 폼 바인딩 */
+function bindFormModals() {
+  if (!modal) return;
+  if (modal.type === "evForm") {
+    on("[data-evf-member]", "click", el => {
+      readEvForm();
+      const id = el.dataset.evfMember;
+      evForm.memberIds = evForm.memberIds.includes(id)
+        ? evForm.memberIds.filter(x => x !== id)
+        : evForm.memberIds.concat(id);
+      render();
+    });
+    on("[data-evf-all]", "click", () => {
+      readEvForm();
+      evForm.memberIds = evForm.memberIds.length === MEMBERS.length
+        ? [me] : MEMBERS.map(m => m.id);
+      render();
+    });
+    on("[data-evf-allday]", "click", () => {
+      readEvForm();
+      evForm.allDay = !evForm.allDay;
+      if (!evForm.allDay && !evForm.start) { evForm.start = "10:00"; evForm.end = "11:00"; }
+      render();
+    });
+    on("[data-evf-dow]", "click", el => {
+      readEvForm();
+      const d = Number(el.dataset.evfDow);
+      evForm.weekdays = evForm.weekdays.includes(d)
+        ? evForm.weekdays.filter(x => x !== d)
+        : evForm.weekdays.concat(d).sort();
+      render();
+    });
+    const repeatSel = $("#evfRepeat");
+    if (repeatSel) repeatSel.addEventListener("change", () => {
+      readEvForm(); render();
+    });
+    on("#saveEvForm", "click", saveEvForm);
+  }
+  if (modal.type === "evScope") {
+    on("[data-scope]", "click", el => {
+      const scope = el.dataset.scope;
+      if (!evScope || scope === "cancel") { evScope = null; modal = null; render(); return; }
+      const { action, id, date } = evScope;
+      const ev = state.events.find(e => e.id === id);
+      evScope = null;
+      if (!ev) { modal = null; render(); return; }
+      if (action === "edit") {
+        evForm = evFormFromEvent(ev, date, { editMode: scope });
+        modal = { type: "evForm" };
+        render();
+      } else if (scope === "single") {
+        ev.exceptions = (ev.exceptions || []).concat(date);
+        modal = null;
+        markDirty(); toast(date + " 일정만 삭제했어요."); render();
+      } else {
+        confirmModal("“" + ev.title + "” 반복 일정을 전부 삭제할까요?", () => {
+          state.events = state.events.filter(e => e.id !== id);
+          markDirty(); toast("반복 일정을 전부 삭제했어요."); render();
+        }, "전부 삭제");
+      }
+    });
+  }
+  if (modal.type === "gcal") {
+    on("[data-gcal-cal]", "change", el => {
+      gcal.checked[el.dataset.gcalCal] = el.checked;
+    });
+    on("[data-gcal-member]", "click", el => {
+      const id = el.dataset.gcalMember;
+      gcal.members = (gcal.members || []).includes(id)
+        ? gcal.members.filter(x => x !== id)
+        : (gcal.members || []).concat(id);
+      if ($("#gcalFrom")) { gcal.from = $("#gcalFrom").value; gcal.to = $("#gcalTo").value; }
+      render();
+    });
+    on("#doGcalImport", "click", doGcalImport);
+  }
+  if (modal.type === "buy") {
+    on("[data-pick]", "click", el => {
+      const [itemId, kid] = el.dataset.pick.split("|");
+      let picked = shopPick[itemId] || [me];
+      if (picked.includes(kid)) {
+        if (kid === me) { toast("구매하는 본인은 빠질 수 없어요."); return; }
+        picked = picked.filter(k => k !== kid);
+      } else picked = picked.concat(kid);
+      shopPick[itemId] = picked;
+      render();
+    });
+    on("[data-buy]", "click", el => buyItem(el.dataset.buy));
+  }
+  if (modal.type === "bankSave") {
+    on("#doSave", "click", () => {
+      const amount = Number($("#saveAmount").value);
+      const plan = SAVING_PLANS[Number($("#savePlan").value)];
+      if (!amount || amount <= 0) { toast("금액을 입력해 주세요."); return; }
+      if (state.members[me].balance < amount) { toast("잔액이 부족해요."); sndError(); return; }
+      state.members[me].balance -= amount;
+      state.savings.push({
+        id: uid(), memberId: me, amount, days: plan.days, rate: plan.rate,
+        start: todayStr(), status: "open"
+      });
+      modal = null;
+      markDirty(); confetti();
+      toast(plan.days + "일 적금에 " + fmt$(amount) + " 넣었어요!");
+      render();
+    });
+  }
+  if (modal.type === "ttAdd") {
+    on("#addTt", "click", () => {
+      const title = $("#ttTitle").value.trim();
+      if (!title) { toast("계획 내용을 입력해 주세요."); return; }
+      state.timetable[ttMember][ttDow].push(
+        { id: uid(), time: $("#ttTime").value, title });
+      modal = null;
+      markDirty(); sndSuccess(); render();
+    });
+  }
+  if (modal.type === "vacEdit") {
+    on("#saveVac", "click", () => {
+      const id = modal.memberId;
+      state.vacation[id] = { start: $("#vacStart").value, end: $("#vacEnd").value };
+      modal = null;
+      markDirty(); toast(memberOf(id).name + " 방학·개학일을 저장했어요."); render();
+    });
+  }
+  if (modal.type === "goalAdd") {
+    on("#addGoal", "click", () => {
+      const title = $("#goalTitle").value.trim();
+      const target = Number($("#goalTarget").value);
+      if (!title || !target) { toast("목표 이름과 금액을 입력해 주세요."); return; }
+      state.goals.push({ id: uid(), title, target, contributions: {} });
+      modal = null;
+      markDirty(); render();
+    });
+  }
+  if (modal.type === "contrib") {
+    on("#doContrib", "click", () => {
+      const g = state.goals.find(x => x.id === modal.goalId);
+      const amount = Number($("#goalAmt").value);
+      if (!amount || amount <= 0) { toast("금액을 입력해 주세요."); return; }
+      if (state.members[me].balance < amount) { toast("잔액이 부족해요."); sndError(); return; }
+      state.members[me].balance -= amount;
+      g.contributions[me] = (g.contributions[me] || 0) + amount;
+      const sum = KIDS.reduce((a, k) => a + (g.contributions[k] || 0), 0);
+      modal = null;
+      markDirty();
+      if (sum >= g.target) { confetti(); toast("공동 목표 달성! 🎉 " + g.title); }
+      else toast(fmt$(amount) + " 보탰어요!");
+      render();
+    });
+  }
+  if (modal.type === "settings") {
+    on("#soundToggle", "click", () => {
+      soundOn = !soundOn; LS.set("fvp_sound", soundOn ? "on" : "off");
+      if (soundOn) sndPop();
+      render();
+    });
+    on("[data-reset-pin]", "click", el => {
+      const id = el.dataset.resetPin;
+      confirmModal(memberOf(id).name + " PIN을 초기화할까요? 다음 입장 때 새로 정하게 돼요.", () => {
+        state.members[id].pinHash = "";
+        markDirty(); toast(memberOf(id).name + " PIN을 초기화했어요."); render();
+      }, "초기화");
+    });
+    on("#retrySync", "click", async () => {
+      dirty = true; await saveToServer(); render();
+    });
+    on("#saveApi2", "click", async () => {
+      const url = ($("#apiInput2").value || "").trim();
+      if (!/^https:\/\/script\.google\.com\//.test(url)) {
+        toast("Apps Script 배포 URL을 붙여넣어 주세요."); return;
+      }
+      apiUrl = url; LS.set("fvp_api", url);
+      LS.del("fvp_local"); localMode = false;
+      modal = null; bootError = ""; bootStage = "loading"; render();
+      await boot();
+    });
+  }
 }
 
 function saveEvForm() {
@@ -1454,10 +1778,16 @@ function saveEvForm() {
       until: f.repeatType === "none" ? "" : (f.until || "") }
   };
   const dups = findDuplicateEvents(data, state.events, f.id || null);
-  if (dups.length && !confirm(
-      "같은 날짜에 제목·시간·참여자가 겹치는 일정이 이미 있어요:\n" +
+  if (dups.length) {
+    confirmModal("같은 날짜에 제목·시간·참여자가 겹치는 일정이 이미 있어요:\n" +
       dups.map(d => "· " + d.title + " (" + eventTimeLabel(d) + ")").join("\n") +
-      "\n그래도 등록할까요?")) return;
+      "\n그래도 등록할까요?", () => commitEvForm(f, data), "그래도 등록",
+      () => { modal = { type: "evForm" }; render(); });
+    return;
+  }
+  commitEvForm(f, data);
+}
+function commitEvForm(f, data) {
 
   if (!f.id) {
     state.events.push(Object.assign({ id: uid(), exceptions: [], source: "manual" }, data));
@@ -1469,7 +1799,7 @@ function saveEvForm() {
     toast("이 일정만 수정했어요.");
   } else {
     const orig = state.events.find(e => e.id === f.id);
-    if (!orig) { toast("원본 일정을 찾지 못했어요."); evForm = null; render(); return; }
+    if (!orig) { toast("원본 일정을 찾지 못했어요."); evForm = null; modal = null; render(); return; }
     Object.assign(orig, data);
     delete orig.memberId; // 구버전 필드는 신버전으로 교체
     if (data.repeat.type === "none") orig.exceptions = [];
@@ -1478,7 +1808,8 @@ function saveEvForm() {
   calSelected = f.date;
   calCursor = f.date.slice(0, 7);
   evForm = null;
-  markDirty(); beep(880, 0.1); render();
+  modal = null;
+  markDirty(); sndSuccess(); render();
 }
 
 async function openGcal() {
@@ -1489,6 +1820,7 @@ async function openGcal() {
   const range = gcalDefaultRange();
   gcal = { open: true, loading: true, calendars: null, checked: {},
            from: range.from, to: range.to, members: [me], msg: "" };
+  modal = { type: "gcal" };
   render();
   try {
     const r = await apiPost({ action: "gcalList", code: familyCode });
@@ -1587,6 +1919,7 @@ function buyItem(itemId) {
     id: uid(), itemId, title: item.title, owners,
     used: {}, date: todayStr()
   });
+  modal = null;
   markDirty(); confetti();
   toast(item.title + " 구매 완료! 쿠폰 보관함에 넣었어요.");
   render();
