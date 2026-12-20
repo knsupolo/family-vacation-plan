@@ -35,14 +35,30 @@ const SAVING_PLANS = [
   { days: 14, rate: 0.08 }, { days: 30, rate: 0.20 }
 ];
 const DOW = ["일", "월", "화", "수", "목", "금", "토"];
-const APP_VERSION = "v2.1";
+const AVATAR_CHARS = ["🐻","🐱","🐰","🦊","🐼","🐯","🦁","🐸","🐵","🦄",
+  "🐶","🐷","🦉","🐢","🤖","🦸","🥷","🧑‍🚀","👑","⚽","🏀","🎮","🌟","🔥"];
+const AVATAR_PHOTO_MAX = 120000; // dataURL 글자 수 상한(약 90KB)
+function isPhotoAvatar(a) {
+  return typeof a === "string" &&
+    /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(a);
+}
+function avatarHtml(id, cls) {
+  const m = memberOf(id);
+  const a = (state.members[id] && state.members[id].avatar) || "";
+  if (isPhotoAvatar(a))
+    return `<span class="face avatar-photo ${cls||""}" style="background:${m.color}"><img src="${a}" alt="${m.name}"></span>`;
+  const inner = AVATAR_CHARS.includes(a) ? a : m.face;
+  return `<span class="face ${cls||""}" style="background:${m.color}">${inner}</span>`;
+}
+function canEditAvatar(id) { return me === id || isParent(me); }
+const APP_VERSION = "v2.2";
 const DEFAULT_API_URL = "https://script.google.com/macros/s/AKfycbw58P4f5eoitPux1tKymg1h38BLDtsKfUrQxwMp9MiYFbjv7noyqCQPKA5fRLN9oaxp/exec";
 
 /* ---------------- 상태 ---------------- */
 function defaultState() {
   const members = {}, vacation = {}, timetable = {};
   MEMBERS.forEach(m => {
-    members[m.id] = { pinHash: "", balance: 0, badges: [] };
+    members[m.id] = { pinHash: "", balance: 0, badges: [], avatar: "" };
     vacation[m.id] = { start: "", end: "" };
     timetable[m.id] = { 0: [], 1: [], 2: [], 3: [], 4: [], 5: [], 6: [] };
   });
@@ -322,12 +338,12 @@ function maskContact(c) {
   return d.length > 4 ? "***-****-" + d.slice(-4) : "***";
 }
 function contactStripHtml() {
-  const person = id => `<span class="who">
-      <span class="dot" style="background:${memberOf(id).color}"></span>${memberOf(id).name}</span>
-    <button class="video" data-call="video:${id}">📹 영상</button>
-    <button class="audio" data-call="audio:${id}">📞 음성</button>
-    <button class="sms" data-sms="${id}">💬 문자</button>`;
-  return `<div class="contact-strip">${person("dad")}<span class="sep"></span>${person("mom")}</div>`;
+  const person = id => `<span class="top-contact">
+      <span class="who">${memberOf(id).name}</span>
+      <button class="video" data-call="video:${id}" title="${memberOf(id).name} 페이스타임 영상">📹</button>
+      <button class="audio" data-call="audio:${id}" title="${memberOf(id).name} 페이스타임 음성">📞</button>
+      <button class="sms" data-sms="${id}" title="${memberOf(id).name}에게 문자">💬</button></span>`;
+  return `<div class="top-contacts">${person("dad")}${person("mom")}</div>`;
 }
 function bindContactStrip() {
   on("[data-call]", "click", el => {
@@ -559,14 +575,16 @@ function modalHtml() {
   else if (modal.type === "contrib") inner = contribModalHtml();
   else if (modal.type === "settings") inner = settingsModalHtml();
   else if (modal.type === "parentPick") inner = parentPickHtml();
+  else if (modal.type === "avatarEdit") inner = avatarEditModalHtml();
+  else if (modal.type === "dayEvents") inner = dayEventsModalHtml();
   else if (modal.type === "callConfirm") inner = `
-    <div class="pin-head"><div class="face" style="background:${memberOf(modal.id).color}">${memberOf(modal.id).face}</div>
+    <div class="pin-head">${avatarHtml(modal.id)}
     <h2>${memberOf(modal.id).name}에게 ${modal.kind === "video" ? "영상통화" : "음성통화"} 걸까요?</h2>
     <p class="muted">페이스타임 앱이 열려요. 끝나면 홈 화면에서 방학 계획표로 돌아와요.</p></div>
     <button class="btn big" id="callGo">📞 걸기</button>
     <button class="btn ghost" id="modalCancel">아니요</button>`;
   else if (modal.type === "sms") inner = `
-    <div class="pin-head"><div class="face" style="background:${memberOf(modal.id).color}">${memberOf(modal.id).face}</div>
+    <div class="pin-head">${avatarHtml(modal.id)}
     <h2>💬 ${memberOf(modal.id).name}에게 문자</h2></div>
     <div class="quick-phrases">${[memberOf(modal.id).name + ", 전화해줘요", memberOf(modal.id).name + ", 언제 와요?", "집에 잘 있어요 😊", "궁금한 게 있어요"]
       .map(t => `<button data-phrase="${esc(t)}">${esc(t)}</button>`).join("")}</div>
@@ -699,7 +717,7 @@ function roleBannerHtml() {
 function viewProfiles() {
   const cards = KIDS.map(id => { const m = memberOf(id); return `
     <div class="profile kid" data-profile="${m.id}">
-      <div class="face" style="background:${m.color}">${m.face}</div>
+      ${avatarHtml(m.id)}
       <div class="name">${m.name}</div>
       <div class="tag">${m.tag}</div>
       <div class="tag">💵 ${fmt$(state.members[m.id].balance)}</div>
@@ -729,7 +747,7 @@ function parentPickHtml() {
     <p class="muted">누구로 들어갈까요?</p>
     <div class="parent-pick">${["dad", "mom"].map(id => { const m = memberOf(id); return `
       <div class="profile" data-profile="${m.id}">
-        <div class="face" style="background:${m.color}">${m.face}</div>
+        ${avatarHtml(m.id)}
         <div class="name">${m.name}</div>
         <div class="tag">${m.tag}</div>
         <div class="tag dday">${ddayText(m.id)}</div>
@@ -747,17 +765,19 @@ function openPinModal(id) {
 function pinModalHtml() {
   const m = memberOf(pinTarget);
   const hasPin = !!state.members[pinTarget].pinHash;
-  const dots = Array.from({ length: 6 }, (_, i) =>
-    `<span class="pin-dot${i < pinEntry.length ? " filled" : ""}"></span>`).join("");
+  const dots = pinEntry.length
+    ? Array.from({ length: pinEntry.length }, () =>
+        `<span class="pin-dot filled"></span>`).join("")
+    : `<span class="pin-dot placeholder"></span>`;
   const keys = ["1","2","3","4","5","6","7","8","9","C","0","⌫"];
   return `
   <div class="pin-head">
-    <div class="face" style="background:${m.color}">${m.face}</div>
+    ${avatarHtml(pinTarget)}
     <h2>${m.name} ${hasPin ? "PIN 입력" : (pinFirst === null ? "PIN 정하기" : "PIN 한 번 더")}</h2>
     <p class="muted">${hasPin
-      ? "자기 PIN 숫자 4~6자리를 눌러 주세요."
+      ? "PIN을 눌러 주세요."
       : pinFirst === null
-        ? "처음이라 PIN을 정해요. 숫자 4~6자리로 정하면 다른 가족이 내 프로필로 들어올 수 없어요."
+        ? "처음이라 새 PIN을 정해요. 4자리 이상 눌러 주세요."
         : "같은 PIN을 한 번 더 눌러 주세요."}</p>
   </div>
   <div class="pin-dots">${dots}</div>
@@ -783,7 +803,7 @@ function bindPinPad() {
 }
 async function submitPin() {
   const pin = pinEntry;
-  if (!/^\d{4,6}$/.test(pin)) { toast("PIN은 숫자 4~6자리로 눌러 주세요."); return; }
+  if (!/^\d{4,6}$/.test(pin)) { toast("PIN을 4자리 이상 눌러 주세요."); return; }
   const hasPin = !!state.members[pinTarget].pinHash;
   if (!hasPin && pinFirst === null) {
     pinFirst = pin; pinEntry = ""; render(); return;
@@ -810,7 +830,59 @@ async function submitPin() {
   startGcalAutoSync();
 }
 
+function avatarEditModalHtml() {
+  const id = modal.memberId, m = memberOf(id);
+  const cur = state.members[id].avatar || "";
+  return `<h2>🎨 ${m.name} 프로필 수정</h2>
+    <div class="avatar-preview">${avatarHtml(id, "big")}<div class="name">${m.name}</div></div>
+    <label>캐릭터 고르기</label>
+    <div class="avatar-grid">${AVATAR_CHARS.map(c =>
+      `<button class="avatar-pick ${cur === c ? "on" : ""}" data-avatar-char="${c}">${c}</button>`).join("")}</div>
+    <label>사진 등록하기</label>
+    <p class="muted">사진을 고르면 작게 줄여서 저장해요. 모든 기기에서 같은 프로필이 보여요.</p>
+    <label class="btn blue" for="avatarPhoto">📷 사진 고르기</label>
+    <input type="file" id="avatarPhoto" accept="image/*" hidden>
+    ${cur ? `<button class="btn ghost" id="avatarClear">기본으로 되돌리기</button>` : ""}
+    <button class="btn ghost" id="modalCancel">닫기</button>`;
+}
+function setAvatar(id, avatar) {
+  if (!canEditAvatar(id)) { toast("본인이나 부모만 프로필을 바꿀 수 있어요."); return; }
+  state.members[id].avatar = avatar;
+  markDirty(); sndSuccess();
+  toast(memberOf(id).name + " 프로필을 바꿨어요.");
+  render();
+}
+function handleAvatarPhoto(id, file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const make = (size, q) => {
+        const cv = document.createElement("canvas");
+        cv.width = size; cv.height = size;
+        const ctx = cv.getContext("2d");
+        const side = Math.min(img.width, img.height);
+        ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2,
+          side, side, 0, 0, size, size);
+        return cv.toDataURL("image/jpeg", q);
+      };
+      let url = make(256, 0.82);
+      if (url.length > AVATAR_PHOTO_MAX) url = make(192, 0.72);
+      if (url.length > AVATAR_PHOTO_MAX) url = make(128, 0.65);
+      if (url.length > AVATAR_PHOTO_MAX) {
+        toast("사진이 너무 커요. 다른 사진을 골라 주세요."); sndError(); return;
+      }
+      setAvatar(id, url);
+    };
+    img.onerror = () => { toast("사진을 읽지 못했어요."); sndError(); };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
 /* ---------------- 앱 화면 ---------------- */
+let tabsHidden = LS.get("fvp_tabs_hidden") === "1";
 let calCursor = todayStr().slice(0, 7); // YYYY-MM
 let calSelected = todayStr();
 let ttMember = null, ttDow = new Date().getDay();
@@ -833,9 +905,10 @@ function viewApp() {
   else if (tab === "family") body = viewFamily();
   return `
   <header class="topbar">
-    <div class="face" style="background:${m.color}">${m.face}</div>
+    <button class="face-btn" id="myAvatarBtn" title="프로필 수정">${avatarHtml(me)}</button>
     <div class="who">${m.name} <span class="muted tag-hide">${m.tag}</span>
       <span class="version-inline">${APP_VERSION}</span></div>
+    ${contactStripHtml()}
     ${syncHtml()}
     ${KIDS.includes(me) ? `<div class="balance">💵 ${fmt$(state.members[me].balance)}</div>` : ""}
     <button class="icon-btn" id="soundBtn" title="소리 켜기/끄기">${soundOn ? "🔊" : "🔇"}</button>
@@ -846,7 +919,9 @@ function viewApp() {
     <span class="role-strip-desc">방학 기간 일정·계획표·퀘스트·달러용 · 일상 스케줄·준비물·전화/문자는 가족 대시보드</span>
   </div>
   <main class="view-wrap view-${tab}">${body}</main>
-  <nav class="tabs">${tabs.map(t =>
+  <nav class="tabs ${tabsHidden ? "hidden" : ""}">
+    <button id="tabsToggle" title="메뉴 숨기기/보이기">${tabsHidden ? "⌃" : "⌄"}</button>
+    ${tabs.map(t =>
     `<button data-tab="${t[0]}" class="${tab === t[0] ? "on" : ""}">
        <span class="ic">${t[1]}</span>${t[2]}</button>`).join("")}
   </nav>`;
@@ -923,7 +998,7 @@ function viewToday() {
     <div class="scroll-list">${todays.length
       ? todays.map(e => eventCardHtml(e, false)).join("")
       : `<p class="muted">오늘 일정이 없어요.</p>`}</div></div>`;
-  return `<h2 class="view-title">오늘 ${dateLabel}</h2>${contactStripHtml()}
+  return `<h2 class="view-title">오늘 ${dateLabel}</h2>
   <div class="layout-today">
     <div class="quests-col">${questKids.map(k => questCardHtml(k, today, dow)).join("")}</div>
     <div class="side-col">${side}</div>
@@ -1230,13 +1305,14 @@ function viewCalendar() {
         ? "#ff4b4b" : memberOf(ids[0]).color;
       return `<span class="dot" style="background:${color}"></span>`;
     }).join("");
-    const label = evs.length
-      ? `<div class="day-ev">${esc(evs[0].title)}${evs.length > 1 ? " +" + (evs.length - 1) : ""}</div>` : "";
+    const label = evs.slice(0, 3).map(e =>
+      `<div class="day-ev">${e.allDay || !e.start ? "" : esc(e.start) + " "}${esc(e.title)}</div>`).join("") +
+      (evs.length > 3 ? `<div class="day-ev more">+${evs.length - 3}개 더</div>` : "");
     cells += `<div class="day ${ds === today ? "today" : ""} ${ds === calSelected ? "sel" : ""}"
       data-day="${ds}"><span class="dnum">${d}</span>${label}<div class="dots">${dots}</div></div>`;
   }
-  const selEvents = eventsOn(calSelected);
-  return `<h2 class="view-title">🌴 방학 달력</h2>
+  return `<h2 class="view-title">🌴 방학 달력
+      ${isParent(me) ? `<button class="btn purple small cal-gcal-btn" id="openGcal">📆 구글캘린더 가져오기</button>` : ""}</h2>
   <div class="layout-calendar">
     <div class="card cal-card">
       <div class="cal-head">
@@ -1246,17 +1322,20 @@ function viewCalendar() {
       </div>
       <div class="cal">${cells}</div>
     </div>
-    <div class="side-col">
-      <div class="card grow-card">
-        <h3>${calSelected} 일정</h3>
-        <div class="scroll-list">${selEvents.length
-          ? selEvents.map(e => eventCardHtml(e, true)).join("")
-          : `<p class="muted">일정이 없어요.</p>`}</div>
-        <button class="btn big" id="openEvForm">＋ ${calSelected} 일정 추가하기</button>
-        <button class="btn purple" id="openGcal">📆 구글캘린더에서 가져오기</button>
-      </div>
-    </div>
-  </div>`;
+  </div>
+  <button class="fab" data-open-evform title="일정 추가">＋</button>`;
+}
+function dayEventsModalHtml() {
+  const ds = modal.date;
+  const evs = eventsOn(ds);
+  const d = new Date(ds + "T00:00:00");
+  return `<h2>📅 ${ds} (${DOW[d.getDay()]}) 일정</h2>
+    <div class="scroll-list modal-list">${evs.length
+      ? evs.map(e => eventCardHtml(e, true)).join("")
+      : `<p class="muted">일정이 없어요.</p>`}</div>
+    <button class="btn big" data-open-evform>＋ 이 날 일정 추가하기</button>
+    ${isParent(me) ? `<button class="btn purple" id="openGcal">📆 구글캘린더에서 가져오기</button>` : ""}
+    <button class="btn ghost" id="modalCancel">닫기</button>`;
 }
 
 /* ---------------- 시간표 ---------------- */
@@ -1363,12 +1442,16 @@ function buyModalHtml() {
 
 /* ---------------- 은행 ---------------- */
 function savingStatus(s) {
-  const elapsed = daysBetween(s.start, todayStr());
+  const elapsed = Math.max(daysBetween(s.start, todayStr()), 0);
   const matured = elapsed >= s.days;
-  const interest = matured
-    ? Math.round(s.amount * s.rate * 100) / 100
-    : Math.round(s.amount * 0.001 * Math.max(elapsed, 0) * 100) / 100;
-  return { elapsed, matured, interest };
+  const r2 = n => Math.round(n * 100) / 100;
+  const maturityInterest = r2(s.amount * s.rate);
+  const dailyInterest = s.amount * s.rate / s.days;      // 매일 쌓이는 이자
+  const accrued = r2(Math.min(elapsed, s.days) * dailyInterest); // 오늘까지 쌓인 이자
+  const earlyInterest = r2(s.amount * 0.001 * elapsed);   // 중도 해지 시
+  const interest = matured ? maturityInterest : earlyInterest;
+  return { elapsed, matured, interest, maturityInterest, dailyInterest,
+           accrued, earlyInterest };
 }
 function viewBank() {
   const isKid = KIDS.includes(me);
@@ -1400,11 +1483,13 @@ function viewBank() {
           <div class="meta">${s.start} 가입 · ${s.status === "closed"
             ? "해지 완료"
             : st.matured
-              ? "만기! 이자 " + fmt$(st.interest) + " + 인내 보너스 $1"
-              : st.elapsed + "일째 · 만기까지 " + (s.days - st.elapsed) +
-                "일 · 지금 깨면 이자 " + fmt$(st.interest)}</div>
-          ${s.status === "open" && !st.matured
-            ? `<div class="progress"><div style="width:${Math.min(100, st.elapsed / s.days * 100)}%"></div></div>` : ""}
+              ? "만기! 이자 " + fmt$(st.maturityInterest) + " + 인내 보너스 $1"
+              : st.elapsed + "일째 · 만기까지 " + (s.days - st.elapsed) + "일"}</div>
+          ${s.status === "open" ? `<div class="saving-interest">
+            🌱 오늘까지 쌓인 이자 <strong>${fmt$(st.accrued)}</strong>
+            <span class="muted">(매일 +${fmt$(st.dailyInterest)}씩 · 만기 이자 ${fmt$(st.maturityInterest)}${st.matured ? "" : " · 지금 깨면 " + fmt$(st.earlyInterest)})</span>
+          </div>
+          <div class="progress"><div style="width:${Math.min(100, st.elapsed / s.days * 100)}%"></div></div>` : ""}
           </div>
           ${isKid && s.status === "open"
             ? `<button class="btn ${st.matured ? "" : "ghost"} small" data-close-saving="${s.id}">
@@ -1433,10 +1518,11 @@ function viewFamily() {
     const v = state.vacation[m.id];
     const canEdit = me === m.id || (isParent(me) && KIDS.includes(m.id));
     vac += `<div class="item">
-      <span class="dot" style="background:${m.color}"></span>
+      ${avatarHtml(m.id, "small")}
       <div class="grow"><div class="title">${m.name} <span class="dday">${ddayText(m.id)}</span></div>
       <div class="meta">${v.start || "방학일 미정"} ~ ${v.end || "개학일 미정"}</div></div>
-      ${canEdit ? `<button class="btn ghost small" data-open-vac="${m.id}">수정</button>` : ""}
+      ${canEditAvatar(m.id) ? `<button class="btn ghost small" data-open-avatar="${m.id}">🎨 프로필</button>` : ""}
+      ${canEdit ? `<button class="btn ghost small" data-open-vac="${m.id}">날짜 수정</button>` : ""}
     </div>`;
   });
   vac += `</div>
@@ -1535,10 +1621,13 @@ function contribModalHtml() {
 function settingsModalHtml() {
   let html = `<h2>⚙️ 설정</h2>
     <p class="muted">앱 버전 ${APP_VERSION}</p>
-    <button class="btn ghost" id="soundToggle">${soundOn ? "🔊 소리 끄기" : "🔇 소리 켜기"}</button>`;
+    <button class="btn ghost" id="soundToggle">${soundOn ? "🔊 소리 끄기" : "🔇 소리 켜기"}</button>
+    <label>🎨 프로필 수정 (캐릭터·사진)</label>
+    <div class="chips">${MEMBERS.filter(m => canEditAvatar(m.id)).map(m =>
+      `<button class="chip" data-open-avatar="${m.id}">${m.name} 프로필</button>`).join("")}</div>`;
   if (isParent(me)) {
     html += `<label>📞 페이스타임·문자 연락처 (이 기기에만 저장)</label>
-      <p class="muted">아빠·엄마 전화번호 또는 Apple ID 이메일을 넣으면 오늘 탭에 영상·음성·문자 버튼이 동작해요.
+      <p class="muted">아빠·엄마 전화번호 또는 Apple ID 이메일을 넣으면 상단바 영상·음성·문자 버튼이 동작해요.
         연락처는 서버로 보내지 않고 이 기기에만 저장돼요. 기기마다 한 번씩 입력해야 해요.</p>` +
       ["dad", "mom"].map(id => `
       <div class="row">
@@ -1611,6 +1700,16 @@ function on(sel, ev, fn) {
 function bind() {
   on("#shareBtn, #shareBtn2", "click", shareApp);
   on("[data-profile]", "click", el => openPinModal(el.dataset.profile));
+  on("#myAvatarBtn", "click", () => openModal({ type: "avatarEdit", memberId: me }));
+  on("[data-open-avatar]", "click", el => {
+    if (canEditAvatar(el.dataset.openAvatar))
+      openModal({ type: "avatarEdit", memberId: el.dataset.openAvatar });
+  });
+  on("#tabsToggle", "click", () => {
+    tabsHidden = !tabsHidden;
+    LS.set("fvp_tabs_hidden", tabsHidden ? "1" : "0");
+    sndClick(); render();
+  });
   on("#parentModeBtn", "click", () => openModal({ type: "parentPick" }));
   bindContactStrip();
   on("#logout", "click", () => { me = null; modal = null; bootStage = "profiles"; render(); });
@@ -1653,8 +1752,11 @@ function bind() {
   // 달력
   on("#calPrev", "click", () => shiftMonth(-1));
   on("#calNext", "click", () => shiftMonth(1));
-  on("[data-day]", "click", el => { calSelected = el.dataset.day; render(); });
-  on("#openEvForm", "click", () => {
+  on("[data-day]", "click", el => {
+    calSelected = el.dataset.day;
+    openModal({ type: "dayEvents", date: calSelected });
+  });
+  on("[data-open-evform]", "click", () => {
     evForm = blankEvForm(calSelected); evScope = null;
     openModal({ type: "evForm" });
   });
@@ -1772,6 +1874,14 @@ function bind() {
 /* 모달 안 폼 바인딩 */
 function bindFormModals() {
   if (!modal) return;
+  if (modal.type === "avatarEdit") {
+    on("[data-avatar-char]", "click", el =>
+      setAvatar(modal.memberId, el.dataset.avatarChar));
+    on("#avatarClear", "click", () => setAvatar(modal.memberId, ""));
+    const fileInput = $("#avatarPhoto");
+    if (fileInput) fileInput.addEventListener("change", () =>
+      handleAvatarPhoto(modal.memberId, fileInput.files && fileInput.files[0]));
+  }
   if (modal.type === "evForm") {
     on("[data-evf-member]", "click", el => {
       readEvForm();
@@ -2205,6 +2315,7 @@ function buyItem(itemId) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { eventMemberIds, eventMemberLabel, isRecurring, repeatUntil,
     eventOccursOn, eventsOn, findDuplicateEvents, addDays, daysBetween,
-    gcalAutoMembers, gcalIsExcluded, gcalWhoLabel, contactLink, maskContact };
+    gcalAutoMembers, gcalIsExcluded, gcalWhoLabel, contactLink, maskContact,
+    savingStatus, isPhotoAvatar, AVATAR_CHARS };
 }
 if (typeof document !== "undefined") boot();

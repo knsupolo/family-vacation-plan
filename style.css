@@ -488,3 +488,92 @@ nav.tabs button:active { transform: translateY(2px) scale(.94); }
   .profile.kid .name { font-size: 30px; }
   .parent-pick { grid-template-columns: 1fr 1fr; }
 }
+
+/* ---------- v2.2: 아바타 / PIN 점 / 달력 전체폭 / 얇은 하단메뉴 / 상단 연락 ---------- */
+.face.avatar-photo { overflow: hidden; padding: 0; }
+.face.avatar-photo img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 50%; }
+.face.small { width: 44px; height: 44px; font-size: 22px; flex: none; margin: 0;
+  border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 800; border: 3px solid rgba(0,0,0,.08); border-bottom-width: 5px; }
+.face.big { width: 110px; height: 110px; font-size: 56px; }
+.face-btn { background: none; border: 0; padding: 0; cursor: pointer; flex: none; font-family: inherit; }
+.face-btn .face { width: 46px; height: 46px; border-radius: 50%; margin: 0;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 800; font-size: 22px;
+  border: 3px solid rgba(0,0,0,.08); border-bottom-width: 5px; }
+.avatar-preview { text-align: center; margin: 8px 0; }
+.avatar-preview .face { margin: 0 auto 6px; }
+.avatar-preview .name { font-weight: 900; font-size: 20px; }
+.avatar-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 8px; margin: 8px 0; }
+.avatar-pick {
+  border: 2px solid var(--line); border-bottom-width: 4px; background: #fff;
+  border-radius: 16px; font-size: 30px; padding: 8px 0; cursor: pointer; font-family: inherit;
+}
+.avatar-pick.on { border-color: var(--green); background: #e8f9d8; }
+label.btn { display: block; }
+.pin-dot.placeholder { border-color: transparent; background: transparent; }
+/* 상단바 연락 버튼 */
+.top-contacts { display: flex; gap: 10px; align-items: center; flex: none; }
+.top-contact { display: flex; align-items: center; gap: 4px; }
+.top-contact .who { font-size: 14px; font-weight: 900; margin-right: 2px; }
+.top-contact button {
+  width: 38px; height: 38px; border: 2px solid var(--line); border-bottom-width: 4px;
+  background: #fff; border-radius: 12px; font-size: 17px; cursor: pointer; font-family: inherit;
+  display: flex; align-items: center; justify-content: center; padding: 0;
+}
+.top-contact button.video { background: #e6f9e0; border-color: var(--green); }
+.top-contact button.audio { background: #ddf4ff; border-color: var(--blue); }
+.top-contact button.sms { background: #fff3d6; border-color: var(--yellow-dark); }
+.topbar .who { flex: 0 1 auto; }
+.topbar .sync { margin-left: auto; }
+/* 달력 전체폭 + FAB */
+.layout-calendar { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.layout-calendar .cal-card { flex: 1; min-height: 0; margin: 0; }
+.cal { flex: 1; grid-template-rows: auto repeat(6, minmax(0, 1fr)); }
+.cal .day { min-height: 64px; }
+.cal .day-ev.more { color: var(--muted); }
+.cal-gcal-btn { float: right; margin: 0; }
+.fab {
+  position: fixed; right: calc(20px + env(safe-area-inset-right));
+  bottom: calc(var(--tabs-h) + 18px + env(safe-area-inset-bottom));
+  width: 68px; height: 68px; border-radius: 50%; z-index: 25;
+  background: var(--green); color: #fff; border: 0; border-bottom: 6px solid var(--green-dark);
+  font-size: 36px; font-weight: 900; cursor: pointer; font-family: inherit;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 6px 18px rgba(0,0,0,.18);
+}
+.fab:active { transform: translateY(3px); border-bottom-width: 2px; }
+/* 얇은 하단 메뉴 + 중앙 토글 */
+:root { --tabs-h: 62px; }
+nav.tabs { padding: 14px 10px calc(4px + env(safe-area-inset-bottom)); transition: transform .25s ease; }
+nav.tabs button { padding: 3px 2px 2px; font-size: 12px; border-radius: 14px; }
+nav.tabs button .ic { font-size: 21px; }
+nav.tabs #tabsToggle {
+  position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  flex: none; width: 64px; height: 16px; padding: 0; max-width: none;
+  background: var(--soft); border: 2px solid var(--line); border-top: 0;
+  border-radius: 0 0 12px 12px; font-size: 12px; line-height: 1; color: var(--muted);
+  display: flex; align-items: center; justify-content: center; z-index: 2;
+}
+nav.tabs.hidden { transform: translateY(calc(100% - 18px)); }
+nav.tabs.hidden #tabsToggle { top: 0; }
+.saving-interest { font-size: 15px; font-weight: 800; color: #2f7a00; margin-top: 4px; }
+.saving-interest .muted { font-size: 13px; }
+@media (min-width: 1024px) and (orientation: landscape) {
+  .layout-calendar { grid-template-columns: 1fr; }
+  nav.tabs button { font-size: 13px; }
+  nav.tabs button .ic { font-size: 23px; }
+  .cal .day { font-size: 17px; padding: 8px; }
+  .cal .day-ev { font-size: 13px; }
+}
+@media (max-width: 900px) {
+  .top-contact .who { display: none; }
+  .top-contacts { gap: 6px; }
+  .top-contact button { width: 34px; height: 34px; font-size: 15px; }
+  .avatar-grid { grid-template-columns: repeat(6, 1fr); }
+}
+@media (max-width: 640px) {
+  .topbar .sync { display: none; }
+  .cal .day { min-height: 54px; padding: 4px; font-size: 13px; }
+  .cal .day-ev { font-size: 10px; }
+}
