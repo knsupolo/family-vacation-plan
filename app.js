@@ -6,9 +6,9 @@
 const MEMBERS = [
   { id: "dad",  name: "아빠", tag: "대표 · 부모", face: "아", color: "#1cb0f6", parent: true },
   { id: "mom",  name: "엄마", tag: "부모",        face: "엄", color: "#ff86c8", parent: true },
-  { id: "kid1", name: "첫째", tag: "초등학교 6학년", face: "1", color: "#58cc02" },
-  { id: "kid2", name: "둘째", tag: "초등학교 4학년", face: "2", color: "#ffc800" },
-  { id: "kid3", name: "셋째", tag: "초등학교 1학년", face: "3", color: "#ce82ff" }
+  { id: "kid1", name: "하민", tag: "초등학교 6학년", face: "민", color: "#58cc02" },
+  { id: "kid2", name: "하준", tag: "초등학교 4학년", face: "준", color: "#ffc800" },
+  { id: "kid3", name: "하은", tag: "초등학교 1학년", face: "은", color: "#ce82ff" }
 ];
 const KIDS = ["kid1", "kid2", "kid3"];
 const GRADES = [
@@ -35,7 +35,7 @@ const SAVING_PLANS = [
   { days: 14, rate: 0.08 }, { days: 30, rate: 0.20 }
 ];
 const DOW = ["일", "월", "화", "수", "목", "금", "토"];
-const APP_VERSION = "v2.0";
+const APP_VERSION = "v2.1";
 const DEFAULT_API_URL = "https://script.google.com/macros/s/AKfycbw58P4f5eoitPux1tKymg1h38BLDtsKfUrQxwMp9MiYFbjv7noyqCQPKA5fRLN9oaxp/exec";
 
 /* ---------------- 상태 ---------------- */
@@ -224,13 +224,21 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove("show"), 3200);
 }
 /* ---------------- 소리 (대시보드와 동일: WebAudio 합성) ---------------- */
-let soundOn = LS.get("fvp_sound") !== "off";
-let audioCtx = null;
+let soundOn = LS.get("fvp_sound") !== "off"; // 기본 켜짐
+let audioCtx = null, audioUnlocked = false;
+// iOS 사파리: 첫 사용자 제스처 안에서 AudioContext를 만들고 resume +
+// 무음 버퍼를 재생해야 이후 소리가 난다. pointerdown/touchstart에서 unlock.
 function ensureAudio() {
   if (!soundOn) return null;
   try {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state === "suspended") audioCtx.resume();
+    if (!audioUnlocked) {
+      const buf = audioCtx.createBuffer(1, 1, 22050);
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf; src.connect(audioCtx.destination); src.start(0);
+      audioUnlocked = true;
+    }
     return audioCtx;
   } catch (e) { return null; }
 }
@@ -245,16 +253,17 @@ function tone(freq, start, dur, type, vol) {
   o.connect(g); g.connect(ctx.destination);
   o.start(t); o.stop(t + dur + 0.03);
 }
-function sndPop() { tone(620, 0, 0.09, "sine", 0.14); tone(930, 0.02, 0.08, "sine", 0.08); }
-function sndClick() { tone(480, 0, 0.06, "triangle", 0.12); }
-function sndSuccess() { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.09, 0.22, "sine", 0.15)); }
+function sndPop() { tone(620, 0, 0.1, "sine", 0.24); tone(930, 0.02, 0.09, "sine", 0.14); }
+function sndClick() { tone(480, 0, 0.07, "triangle", 0.2); }
+function sndSuccess() { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.09, 0.22, "sine", 0.24)); }
 function sndError() { tone(220, 0, 0.18, "sawtooth", 0.07); tone(185, 0.1, 0.22, "sawtooth", 0.07); }
 function beep(freq, dur) { tone(freq || 880, 0, dur || 0.18, "sine", 0.15); }
 if (typeof document !== "undefined") {
   document.addEventListener("gesturestart", e => e.preventDefault());
   document.addEventListener("dblclick", e => e.preventDefault());
+  ["pointerdown", "touchstart", "click"].forEach(ev =>
+    document.addEventListener(ev, () => ensureAudio(), { capture: true, passive: true }));
   document.addEventListener("pointerdown", e => {
-    ensureAudio();
     if (e.target.closest(".pin-pad")) return;
     const el = e.target.closest("button,.profile,.cal .day,.grade,.gcal-cal");
     if (!el || el.disabled) return;
@@ -286,6 +295,54 @@ function confetti() {
     setTimeout(() => el.remove(), 2400);
   }
   beep(880, 0.15); setTimeout(() => beep(1174, 0.2), 140);
+}
+
+/* ---------------- 부모 연락처 (이 기기 localStorage에만, 서버 전송 금지) ---------------- */
+let contacts = { dad: "", mom: "" };
+try { contacts = Object.assign(contacts, JSON.parse(LS.get("fvp_contacts") || "{}")); } catch (e) {}
+function saveContacts() { LS.set("fvp_contacts", JSON.stringify(contacts)); }
+function normalizeContact(c) {
+  c = String(c || "").trim();
+  if (c.indexOf("@") > 0) return c;
+  return c.replace(/[^+\d]/g, "");
+}
+function contactLink(kind, contact, body) {
+  const c = normalizeContact(contact);
+  if (!c) return "";
+  if (kind === "video") return "facetime://" + encodeURIComponent(c);
+  if (kind === "audio") return "facetime-audio://" + encodeURIComponent(c);
+  if (kind === "sms") return "sms:" + encodeURIComponent(c) +
+    (body ? "?&body=" + encodeURIComponent(body) : "");
+  return "";
+}
+function maskContact(c) {
+  c = String(c || "").trim(); if (!c) return "";
+  if (c.indexOf("@") > 0) { const p = c.split("@"); return (p[0].slice(0, 2) || "") + "***@" + p[1]; }
+  const d = c.replace(/\D/g, "");
+  return d.length > 4 ? "***-****-" + d.slice(-4) : "***";
+}
+function contactStripHtml() {
+  const person = id => `<span class="who">
+      <span class="dot" style="background:${memberOf(id).color}"></span>${memberOf(id).name}</span>
+    <button class="video" data-call="video:${id}">📹 영상</button>
+    <button class="audio" data-call="audio:${id}">📞 음성</button>
+    <button class="sms" data-sms="${id}">💬 문자</button>`;
+  return `<div class="contact-strip">${person("dad")}<span class="sep"></span>${person("mom")}</div>`;
+}
+function bindContactStrip() {
+  on("[data-call]", "click", el => {
+    const [kind, id] = el.dataset.call.split(":");
+    if (!contacts[id]) { contactGuideModal(id); return; }
+    openModal({ type: "callConfirm", kind, id });
+  });
+  on("[data-sms]", "click", el => {
+    const id = el.dataset.sms;
+    if (!contacts[id]) { contactGuideModal(id); return; }
+    openModal({ type: "sms", id });
+  });
+}
+function contactGuideModal(id) {
+  openModal({ type: "contactGuide", id });
 }
 
 /* ---------------- 서버 통신 ---------------- */
@@ -501,6 +558,29 @@ function modalHtml() {
   else if (modal.type === "goalAdd") inner = goalAddModalHtml();
   else if (modal.type === "contrib") inner = contribModalHtml();
   else if (modal.type === "settings") inner = settingsModalHtml();
+  else if (modal.type === "parentPick") inner = parentPickHtml();
+  else if (modal.type === "callConfirm") inner = `
+    <div class="pin-head"><div class="face" style="background:${memberOf(modal.id).color}">${memberOf(modal.id).face}</div>
+    <h2>${memberOf(modal.id).name}에게 ${modal.kind === "video" ? "영상통화" : "음성통화"} 걸까요?</h2>
+    <p class="muted">페이스타임 앱이 열려요. 끝나면 홈 화면에서 방학 계획표로 돌아와요.</p></div>
+    <button class="btn big" id="callGo">📞 걸기</button>
+    <button class="btn ghost" id="modalCancel">아니요</button>`;
+  else if (modal.type === "sms") inner = `
+    <div class="pin-head"><div class="face" style="background:${memberOf(modal.id).color}">${memberOf(modal.id).face}</div>
+    <h2>💬 ${memberOf(modal.id).name}에게 문자</h2></div>
+    <div class="quick-phrases">${[memberOf(modal.id).name + ", 전화해줘요", memberOf(modal.id).name + ", 언제 와요?", "집에 잘 있어요 😊", "궁금한 게 있어요"]
+      .map(t => `<button data-phrase="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+    <textarea id="smsText" rows="3" placeholder="보낼 말을 적어보세요 ✏️"></textarea>
+    <p class="muted">전송을 누르면 메시지 앱이 열려요. 거기서 한 번 더 전송을 눌러주세요.</p>
+    <button class="btn big" id="smsGo">💬 메시지 앱으로 보내기</button>
+    <button class="btn ghost" id="modalCancel">닫기</button>`;
+  else if (modal.type === "contactGuide") inner = `
+    <h2>📞 연락처가 아직 없어요</h2>
+    <p class="muted">${memberOf(modal.id).name} 연락처는 부모가 이 기기에서 한 번 입력해야 해요.
+      부모모드로 들어가 ⚙️ 설정에서 아빠·엄마 연락처를 넣어 주세요.
+      연락처는 이 기기에만 저장돼요.</p>
+    ${isParent(me) ? `<button class="btn big" id="guideSettings">⚙️ 설정에서 입력하기</button>` : ""}
+    <button class="btn ghost" id="modalCancel">닫기</button>`;
   return `<div class="modal-back${pinMode ? " pin-mode" : ""}" id="modalBack">
     <div class="modal" role="dialog" aria-modal="true">${inner}</div></div>`;
 }
@@ -617,26 +697,44 @@ function roleBannerHtml() {
   </div>`;
 }
 function viewProfiles() {
-  const cards = MEMBERS.map(m => `
-    <div class="profile" data-profile="${m.id}">
+  const cards = KIDS.map(id => { const m = memberOf(id); return `
+    <div class="profile kid" data-profile="${m.id}">
       <div class="face" style="background:${m.color}">${m.face}</div>
       <div class="name">${m.name}</div>
       <div class="tag">${m.tag}</div>
-      ${KIDS.includes(m.id) ? `<div class="tag">💵 ${fmt$(state.members[m.id].balance)}</div>` : ""}
+      <div class="tag">💵 ${fmt$(state.members[m.id].balance)}</div>
       <div class="tag dday">${ddayText(m.id)}</div>
-    </div>`).join("");
+    </div>`; }).join("");
   return `
   <div class="profiles-wrap">
-    <h1>🌴 우리 가족 방학 계획표</h1>
-    <p class="sub">누구세요? 자기 프로필을 눌러 주세요.</p>
+    <div class="profiles-top">
+      <div>
+        <h1>🌴 우리 가족 방학 계획표</h1>
+        <p class="sub">누구세요? 자기 이름을 눌러 주세요.</p>
+      </div>
+      <div class="profiles-top-btns">
+        ${syncHtml()}
+        <button class="btn purple small" id="parentModeBtn">🔐 부모모드</button>
+        <button class="btn ghost small" id="shareBtn">📤 공유</button>
+      </div>
+    </div>
     ${roleBannerHtml()}
-    ${syncHtml()}
-    <div class="profiles">${cards}</div>
-    <button class="btn blue" id="shareBtn">📤 가족에게 공유하기</button>
+    <div class="profiles kids">${cards}</div>
     <p class="muted center">링크를 받은 가족은 자기 폰에서 각자 일정을 입력할 수 있어요.
-      (가족 코드는 링크에 들어 있지 않으니 따로 알려주세요)</p>
-    <div class="version">${APP_VERSION}</div>
+      (가족 코드는 링크에 들어 있지 않으니 따로 알려주세요) · ${APP_VERSION}</p>
   </div>`;
+}
+function parentPickHtml() {
+  return `<h2>🔐 부모모드</h2>
+    <p class="muted">누구로 들어갈까요?</p>
+    <div class="parent-pick">${["dad", "mom"].map(id => { const m = memberOf(id); return `
+      <div class="profile" data-profile="${m.id}">
+        <div class="face" style="background:${m.color}">${m.face}</div>
+        <div class="name">${m.name}</div>
+        <div class="tag">${m.tag}</div>
+        <div class="tag dday">${ddayText(m.id)}</div>
+      </div>`; }).join("")}</div>
+    <button class="btn ghost" id="modalCancel">취소</button>`;
 }
 let pinTarget = null;
 let pinEntry = "";      // 키패드로 누른 숫자 (input 없음 → 암호 저장 프롬프트 없음)
@@ -649,7 +747,7 @@ function openPinModal(id) {
 function pinModalHtml() {
   const m = memberOf(pinTarget);
   const hasPin = !!state.members[pinTarget].pinHash;
-  const dots = Array.from({ length: 8 }, (_, i) =>
+  const dots = Array.from({ length: 6 }, (_, i) =>
     `<span class="pin-dot${i < pinEntry.length ? " filled" : ""}"></span>`).join("");
   const keys = ["1","2","3","4","5","6","7","8","9","C","0","⌫"];
   return `
@@ -657,9 +755,9 @@ function pinModalHtml() {
     <div class="face" style="background:${m.color}">${m.face}</div>
     <h2>${m.name} ${hasPin ? "PIN 입력" : (pinFirst === null ? "PIN 정하기" : "PIN 한 번 더")}</h2>
     <p class="muted">${hasPin
-      ? "자기 PIN 숫자 4~8자리를 눌러 주세요."
+      ? "자기 PIN 숫자 4~6자리를 눌러 주세요."
       : pinFirst === null
-        ? "처음이라 PIN을 정해요. 숫자 4~8자리로 정하면 다른 가족이 내 프로필로 들어올 수 없어요."
+        ? "처음이라 PIN을 정해요. 숫자 4~6자리로 정하면 다른 가족이 내 프로필로 들어올 수 없어요."
         : "같은 PIN을 한 번 더 눌러 주세요."}</p>
   </div>
   <div class="pin-dots">${dots}</div>
@@ -678,14 +776,14 @@ function bindPinPad() {
       sndClick();
       if (k === "C") pinEntry = "";
       else if (k === "⌫") pinEntry = pinEntry.slice(0, -1);
-      else if (pinEntry.length < 8) pinEntry += k;
+      else if (pinEntry.length < 6) pinEntry += k;
       render();
     }));
   on("#doPin", "click", submitPin);
 }
 async function submitPin() {
   const pin = pinEntry;
-  if (!/^\d{4,8}$/.test(pin)) { toast("PIN은 숫자 4~8자리로 눌러 주세요."); return; }
+  if (!/^\d{4,6}$/.test(pin)) { toast("PIN은 숫자 4~6자리로 눌러 주세요."); return; }
   const hasPin = !!state.members[pinTarget].pinHash;
   if (!hasPin && pinFirst === null) {
     pinFirst = pin; pinEntry = ""; render(); return;
@@ -709,6 +807,7 @@ async function submitPin() {
   modal = null;
   sndSuccess();
   bootStage = "app"; render();
+  startGcalAutoSync();
 }
 
 /* ---------------- 앱 화면 ---------------- */
@@ -824,7 +923,7 @@ function viewToday() {
     <div class="scroll-list">${todays.length
       ? todays.map(e => eventCardHtml(e, false)).join("")
       : `<p class="muted">오늘 일정이 없어요.</p>`}</div></div>`;
-  return `<h2 class="view-title">오늘 ${dateLabel}</h2>
+  return `<h2 class="view-title">오늘 ${dateLabel}</h2>${contactStripHtml()}
   <div class="layout-today">
     <div class="quests-col">${questKids.map(k => questCardHtml(k, today, dow)).join("")}</div>
     <div class="side-col">${side}</div>
@@ -876,7 +975,62 @@ function bindEvalModal() {
 let evForm = null;
 let evScope = null;
 let gcal = { open: false, loading: false, calendars: null, checked: {},
-             from: "", to: "", members: null, msg: "" };
+             from: "", to: "", msg: "", preview: null, picked: {}, truncated: false };
+/* 구글캘린더 참여자 자동 구분 (대시보드와 동일 규칙, kid3=하은) */
+const GCAL_FAMILY_ALL = ["dad", "mom", "kid1", "kid2", "kid3"];
+const GCAL_FAMILY_BIRTHDAY_RE = /하민|하준|하은|와이프|엄마|아빠|박운용|아버지|어머니|동생|장모|장인|첫째|둘째|셋째/;
+function gcalIsExcluded(title) {
+  const t = String(title || "").replace(/\s+/g, "");
+  return /생일/.test(t) && !GCAL_FAMILY_BIRTHDAY_RE.test(t);
+}
+function gcalAutoMembers(title) {
+  const t = String(title || "").replace(/\s+/g, "");
+  if (/배드민턴/.test(t)) return ["kid1", "kid3"];       // 하민+하은
+  if (/박지성|축구/.test(t)) return ["kid2"];            // 하준
+  if (/야구/.test(t)) return ["kid1"];                   // 하민
+  if (/겨울방학|여름방학|방학|소노벨|비발디|가족여행|가족행사|가족모임|여행|숙박|캠핑|캠팟|바베큐/.test(t))
+    return GCAL_FAMILY_ALL.slice();
+  if (/카니발|미쉐린|타이어/.test(t)) return ["dad"];
+  const ids = [];
+  if (/하민|첫째/.test(t)) ids.push("kid1");
+  if (/하준|둘째/.test(t)) ids.push("kid2");
+  if (/하은|셋째/.test(t)) ids.push("kid3");
+  if (/생일/.test(t)) {
+    if (/와이프|엄마/.test(t)) return ["mom"];
+    if (/아빠|박운용/.test(t)) return ["dad"];
+    if (ids.length) return ids;
+    return GCAL_FAMILY_ALL.slice();
+  }
+  if (ids.length) return ids;
+  if (/엄마/.test(t) && !/아빠/.test(t)) return ["mom"];
+  if (/아빠/.test(t) && !/엄마/.test(t)) return ["dad"];
+  return GCAL_FAMILY_ALL.slice();
+}
+function gcalKey(ev) { return (ev.gcalId || "") + "|" + ev.date; }
+function gcalIsDuplicate(ev) {
+  if (state.events.some(e => e.gcalId && gcalKey(e) === gcalKey(ev))) return true;
+  const norm = t => String(t || "").replace(/\s+/g, "").toLowerCase();
+  return state.events.some(e => e.source !== "gcal" && !isRecurring(e) &&
+    e.date === ev.date && norm(e.title) === norm(ev.title) &&
+    (e.start || "") === (ev.start || ""));
+}
+function gcalWhoLabel(title) {
+  const ids = gcalAutoMembers(title);
+  if (ids.length >= MEMBERS.length) return "🏠 가족 모두";
+  return ids.map(id => memberOf(id).name).join("·");
+}
+function gcalToEvent(ev) {
+  return {
+    id: uid(), date: ev.date, title: ev.title || "(제목 없음)",
+    memberIds: gcalAutoMembers(ev.title),
+    start: ev.start || "", end: ev.end || "", allDay: !!ev.allDay,
+    place: ev.place || "", note: ev.note || "",
+    repeat: { type: "none", weekdays: [], until: "" },
+    exceptions: [], source: "gcal", gcalId: ev.gcalId,
+    calendarId: ev.calendarId || "", calendarName: ev.calendarName || "",
+    memberManual: false
+  };
+}
 function canEditEvent(ev) {
   return isParent(me) || eventMemberIds(ev).includes(me) || ev.memberId === me;
 }
@@ -1008,26 +1162,52 @@ function gcalDefaultRange() {
 }
 function gcalPanelHtml() {
   let inner = `<h2>📆 구글캘린더에서 가져오기</h2>
-    <p class="muted">아빠 구글캘린더 일정을 방학 달력으로 가져와요. 이미 가져온 일정은 중복으로 넣지 않아요.</p>`;
+    <p class="muted">가족 캘린더가 기본으로 선택돼요. 미리보기에서 참여자가 제목으로 자동 구분되고,
+      이미 있는 일정은 제외돼요. 앱을 열 때 가족 캘린더는 자동으로 동기화돼요.</p>`;
   if (gcal.loading) inner += `<p class="muted">⏳ 불러오는 중…</p>`;
   if (gcal.msg) inner += `<div class="notice">${esc(gcal.msg)}</div>`;
   if (gcal.calendars) {
     inner += `<div class="scroll-list modal-list">` + gcal.calendars.map(c => `
       <label class="gcal-cal">
         <input type="checkbox" data-gcal-cal="${esc(c.id)}" ${gcal.checked[c.id] ? "checked" : ""}>
-        <span>${esc(c.name)}${c.isDefault ? ` <span class="badge blue">기본</span>` : ""}</span>
+        <span>${esc(c.name)}${c.name === "가족" ? ` <span class="badge green">가족</span>` : ""}
+          ${c.isDefault ? `<span class="badge blue">기본</span>` : ""}</span>
       </label>`).join("") + `</div>`;
-    inner += `<label>가져올 기간</label>
+    inner += `<label>가져올 기간 (기본: 방학 기간)</label>
       <div class="row">
         <input type="date" id="gcalFrom" value="${gcal.from}">
         <span class="tilde">~</span>
         <input type="date" id="gcalTo" value="${gcal.to}">
       </div>
-      <label>참여자 (가져온 일정에 표시)</label>
-      <div class="chips">${MEMBERS.map(m =>
-        `<button class="chip ${(gcal.members || []).includes(m.id) ? "on" : ""}"
-          data-gcal-member="${m.id}">${m.name}</button>`).join("")}</div>
-      <button class="btn big" id="doGcalImport" ${gcal.loading ? "disabled" : ""}>가져오기 실행</button>`;
+      <button class="btn blue big" id="doGcalPreview" ${gcal.loading ? "disabled" : ""}>미리보기</button>`;
+  }
+  if (gcal.preview) {
+    if (!gcal.preview.length) {
+      inner += `<p class="muted">그 기간에 일정이 없어요.</p>`;
+    } else {
+      const dupCount = gcal.preview.filter(ev => gcalIsDuplicate(ev)).length;
+      const exclCount = gcal.preview.filter(ev => gcalIsExcluded(ev.title)).length;
+      inner += `<p class="muted">일정 ${gcal.preview.length}개
+        ${dupCount ? "· 이미 있는 " + dupCount + "개는 제외돼요" : ""}
+        ${exclCount ? "· 가족 아닌 생일 " + exclCount + "개는 제외돼요" : ""}
+        ${gcal.truncated ? "· 너무 많아 일부만 보여요(기간을 줄여 보세요)" : ""}</p>
+      <div class="scroll-list modal-list">` + gcal.preview.map((ev, i) => {
+        const excl = gcalIsExcluded(ev.title);
+        const dup = !excl && gcalIsDuplicate(ev);
+        return `<label class="gcal-cal ${dup || excl ? "dup" : ""}">
+          <input type="checkbox" data-gcal-ev="${i}"
+            ${dup || excl ? "disabled" : (gcal.picked[i] ? "checked" : "")}>
+          <span>${esc(ev.date.slice(5))} ${esc(ev.start || "종일")} ${esc(ev.title)}
+            ${excl ? `<span class="badge">가족 아님 · 제외</span>`
+              : `<span class="gcal-who">${esc(gcalWhoLabel(ev.title))}</span>`}
+            ${dup ? `<span class="badge">이미 있음</span>` : ""}
+            <span class="muted small">${esc(ev.calendarName || "")}${ev.place ? " · 📍" + esc(ev.place) : ""}</span>
+          </span></label>`;
+      }).join("") + `</div>
+      <p class="muted">참여자는 제목으로 자동 지정돼요. 다르면 가져온 뒤 일정 수정에서 바꾸면
+        자동 동기화가 덮어쓰지 않아요.</p>
+      <button class="btn big" id="doGcalImport" ${gcal.loading ? "disabled" : ""}>선택한 일정 가져오기 ✅</button>`;
+    }
   }
   inner += `<button class="btn ghost" id="modalCancel">닫기</button>`;
   return inner;
@@ -1356,6 +1536,19 @@ function settingsModalHtml() {
   let html = `<h2>⚙️ 설정</h2>
     <p class="muted">앱 버전 ${APP_VERSION}</p>
     <button class="btn ghost" id="soundToggle">${soundOn ? "🔊 소리 끄기" : "🔇 소리 켜기"}</button>`;
+  if (isParent(me)) {
+    html += `<label>📞 페이스타임·문자 연락처 (이 기기에만 저장)</label>
+      <p class="muted">아빠·엄마 전화번호 또는 Apple ID 이메일을 넣으면 오늘 탭에 영상·음성·문자 버튼이 동작해요.
+        연락처는 서버로 보내지 않고 이 기기에만 저장돼요. 기기마다 한 번씩 입력해야 해요.</p>` +
+      ["dad", "mom"].map(id => `
+      <div class="row">
+        <input id="contact-${id}" placeholder="${memberOf(id).name} 연락처 (전화번호 또는 Apple ID)"
+          autocomplete="off" value="">
+        <button class="btn blue small" data-contact-save="${id}">저장</button>
+        ${contacts[id] ? `<button class="btn ghost small" data-contact-clear="${id}">삭제</button>` : ""}
+      </div>
+      ${contacts[id] ? `<p class="muted">✅ ${memberOf(id).name} 연락처 저장됨: ${esc(maskContact(contacts[id]))}</p>` : ""}`).join("");
+  }
   if (me === "dad") {
     html += `<label>PIN 초기화 (잊은 가족용)</label>
       <p class="muted">초기화하면 다음 입장 때 새로 정하게 돼요.</p>
@@ -1418,6 +1611,8 @@ function on(sel, ev, fn) {
 function bind() {
   on("#shareBtn, #shareBtn2", "click", shareApp);
   on("[data-profile]", "click", el => openPinModal(el.dataset.profile));
+  on("#parentModeBtn", "click", () => openModal({ type: "parentPick" }));
+  bindContactStrip();
   on("#logout", "click", () => { me = null; modal = null; bootStage = "profiles"; render(); });
   on("#soundBtn", "click", () => {
     soundOn = !soundOn; LS.set("fvp_sound", soundOn ? "on" : "off");
@@ -1639,15 +1834,13 @@ function bindFormModals() {
   if (modal.type === "gcal") {
     on("[data-gcal-cal]", "change", el => {
       gcal.checked[el.dataset.gcalCal] = el.checked;
+      const ids = Object.keys(gcal.checked).filter(id => gcal.checked[id]);
+      LS.set("fvp_gcal_cals", JSON.stringify(ids));
     });
-    on("[data-gcal-member]", "click", el => {
-      const id = el.dataset.gcalMember;
-      gcal.members = (gcal.members || []).includes(id)
-        ? gcal.members.filter(x => x !== id)
-        : (gcal.members || []).concat(id);
-      if ($("#gcalFrom")) { gcal.from = $("#gcalFrom").value; gcal.to = $("#gcalTo").value; }
-      render();
+    on("[data-gcal-ev]", "change", el => {
+      gcal.picked[el.dataset.gcalEv] = el.checked;
     });
+    on("#doGcalPreview", "click", doGcalPreview);
     on("#doGcalImport", "click", doGcalImport);
   }
   if (modal.type === "buy") {
@@ -1724,7 +1917,31 @@ function bindFormModals() {
       render();
     });
   }
+  if (modal.type === "callConfirm") {
+    on("#callGo", "click", () => { location.href = contactLink(modal.kind, contacts[modal.id]); });
+  }
+  if (modal.type === "sms") {
+    on("[data-phrase]", "click", el => { $("#smsText").value = el.dataset.phrase; });
+    on("#smsGo", "click", () => {
+      const v = $("#smsText").value.trim();
+      if (!v) { toast("보낼 말을 적어주세요!"); sndError(); return; }
+      location.href = contactLink("sms", contacts[modal.id], v);
+    });
+  }
+  if (modal.type === "contactGuide") {
+    on("#guideSettings", "click", () => openModal({ type: "settings" }));
+  }
   if (modal.type === "settings") {
+    on("[data-contact-save]", "click", el => {
+      const id = el.dataset.contactSave;
+      const v = $("#contact-" + id).value.trim();
+      if (!v) { toast("연락처를 입력해 주세요."); sndError(); return; }
+      contacts[id] = v; saveContacts(); sndSuccess();
+      toast(memberOf(id).name + " 연락처를 이 기기에 저장했어요."); render();
+    });
+    on("[data-contact-clear]", "click", el => {
+      contacts[el.dataset.contactClear] = ""; saveContacts(); render();
+    });
     on("#soundToggle", "click", () => {
       soundOn = !soundOn; LS.set("fvp_sound", soundOn ? "on" : "off");
       if (soundOn) sndPop();
@@ -1795,11 +2012,15 @@ function commitEvForm(f, data) {
   } else if (f.editMode === "single") {
     const orig = state.events.find(e => e.id === f.id);
     if (orig) orig.exceptions = (orig.exceptions || []).concat(f.occurrenceDate);
-    state.events.push(Object.assign({ id: uid(), exceptions: [], source: "manual" }, data));
+    state.events.push(Object.assign({ id: uid(), exceptions: [], source: "manual",
+      memberManual: !!(orig && orig.source === "gcal") }, data));
     toast("이 일정만 수정했어요.");
   } else {
     const orig = state.events.find(e => e.id === f.id);
     if (!orig) { toast("원본 일정을 찾지 못했어요."); evForm = null; modal = null; render(); return; }
+    if (orig.source === "gcal" &&
+        JSON.stringify(eventMemberIds(orig).slice().sort()) !==
+        JSON.stringify(data.memberIds.slice().sort())) orig.memberManual = true;
     Object.assign(orig, data);
     delete orig.memberId; // 구버전 필드는 신버전으로 교체
     if (data.repeat.type === "none") orig.exceptions = [];
@@ -1812,6 +2033,17 @@ function commitEvForm(f, data) {
   markDirty(); sndSuccess(); render();
 }
 
+const GCAL_PERMISSION_MSG =
+  "구글캘린더를 읽으려면 아빠가 한 번 승인해야 해요. " +
+  "승인이 끝나면 다시 눌러 주세요. (아빠: Apps Script 편집기에서 authorizeCalendar 실행)";
+function gcalFailMsg(r) {
+  if (!r) return "서버 연결에 실패했어요. 다시 시도해 주세요.";
+  if (r.error === "unknown_action")
+    return "백엔드가 아직 옛 버전이에요. 아빠가 Code.gs를 새 버전으로 재배포해야 해요.";
+  if (r.error === "bad_code") return "가족 코드가 맞지 않아요.";
+  if (r.error === "calendar_permission") return GCAL_PERMISSION_MSG;
+  return "구글캘린더 불러오기 실패: " + (r.message || r.error || "알 수 없는 오류");
+}
 async function openGcal() {
   if (localMode || !apiUrl) {
     toast("서버 연결이 필요해요. 가족 탭에서 서버를 먼저 연결해 주세요.");
@@ -1819,7 +2051,8 @@ async function openGcal() {
   }
   const range = gcalDefaultRange();
   gcal = { open: true, loading: true, calendars: null, checked: {},
-           from: range.from, to: range.to, members: [me], msg: "" };
+           from: range.from, to: range.to, msg: "", preview: null,
+           picked: {}, truncated: false };
   modal = { type: "gcal" };
   render();
   try {
@@ -1827,70 +2060,114 @@ async function openGcal() {
     gcal.loading = false;
     if (r.ok) {
       gcal.calendars = r.calendars || [];
-      gcal.calendars.forEach(c => { if (c.isDefault) gcal.checked[c.id] = true; });
+      let saved = [];
+      try { saved = JSON.parse(LS.get("fvp_gcal_cals") || "[]"); } catch (e) {}
+      saved.forEach(id => { if (gcal.calendars.some(c => c.id === id)) gcal.checked[id] = true; });
+      if (!Object.keys(gcal.checked).length && gcal.calendars.length) {
+        const fam = gcal.calendars.find(c => c.name === "가족") ||
+          gcal.calendars.find(c => c.isDefault) || gcal.calendars[0];
+        gcal.checked[fam.id] = true;
+        LS.set("fvp_gcal_cals", JSON.stringify([fam.id]));
+      }
       if (!gcal.calendars.length) gcal.msg = "가져올 수 있는 캘린더가 없어요.";
-    } else if (r.error === "unknown_action") {
-      gcal.msg = "백엔드가 아직 옛 버전이에요. 아빠가 Code.gs를 새 버전으로 재배포해야 해요.";
-    } else if (r.error === "bad_code") {
-      gcal.msg = "가족 코드가 맞지 않아요.";
-    } else {
-      gcal.msg = "캘린더 권한 승인이 필요해요. 아빠가 Apps Script 재배포 때 캘린더 권한을 승인한 뒤 다시 시도해 주세요.";
-    }
+    } else gcal.msg = gcalFailMsg(r);
   } catch (e) {
     gcal.loading = false;
     gcal.msg = "서버 연결에 실패했어요. 인터넷을 확인하고 다시 시도해 주세요.";
   }
   render();
 }
-async function doGcalImport() {
+async function fetchGcalEvents(calendarIds, from, to) {
+  return apiPost({ action: "gcalImport", code: familyCode, calendarIds, from, to });
+}
+async function doGcalPreview() {
   const calendarIds = Object.keys(gcal.checked).filter(id => gcal.checked[id]);
   if (!calendarIds.length) { toast("가져올 캘린더를 한 개 이상 체크해 주세요."); return; }
   gcal.from = $("#gcalFrom").value; gcal.to = $("#gcalTo").value;
   if (!gcal.from || !gcal.to || gcal.to < gcal.from) {
     toast("가져올 기간을 확인해 주세요."); return;
   }
-  if (!gcal.members || !gcal.members.length) {
-    toast("참여자를 한 명 이상 골라 주세요."); return;
-  }
-  gcal.loading = true; gcal.msg = ""; render();
+  gcal.loading = true; gcal.msg = ""; gcal.preview = null; render();
   try {
-    const r = await apiPost({ action: "gcalImport", code: familyCode,
-      calendarIds, from: gcal.from, to: gcal.to });
+    const r = await fetchGcalEvents(calendarIds, gcal.from, gcal.to);
     gcal.loading = false;
-    if (!r.ok) {
-      gcal.msg = r.error === "unknown_action"
-        ? "백엔드가 아직 옛 버전이에요. 아빠가 Code.gs를 새 버전으로 재배포해야 해요."
-        : "가져오기에 실패했어요. 캘린더 권한 승인이 됐는지 확인해 주세요.";
-      render(); return;
-    }
-    const seen = new Set(state.events
-      .filter(e => e.gcalId).map(e => e.gcalId + "|" + e.date));
-    let added = 0, skipped = 0;
-    (r.events || []).forEach(ev => {
-      const key = ev.gcalId + "|" + ev.date;
-      if (seen.has(key)) { skipped++; return; }
-      seen.add(key);
-      state.events.push({
-        id: uid(), date: ev.date, title: ev.title || "(제목 없음)",
-        memberIds: gcal.members.slice(),
-        start: ev.start || "", end: ev.end || "", allDay: !!ev.allDay,
-        place: ev.place || "", note: ev.note || "",
-        repeat: { type: "none", weekdays: [], until: "" },
-        exceptions: [], source: "gcal", gcalId: ev.gcalId
-      });
-      added++;
+    if (!r.ok) { gcal.msg = gcalFailMsg(r); render(); return; }
+    gcal.preview = r.events || [];
+    gcal.truncated = !!r.truncated;
+    gcal.picked = {};
+    gcal.preview.forEach((ev, i) => {
+      gcal.picked[i] = !gcalIsExcluded(ev.title) && !gcalIsDuplicate(ev);
     });
-    if (added) markDirty();
-    gcal.msg = added + "개 가져왔어요" +
-      (skipped ? ", 이미 있는 " + skipped + "개는 건너뛰었어요." : ".") +
-      (r.truncated ? " (너무 많아 일부만 가져왔어요. 기간을 줄여 다시 가져오세요.)" : "");
-    toast(gcal.msg);
-    beep(880, 0.12);
   } catch (e) {
     gcal.loading = false;
     gcal.msg = "서버 연결에 실패했어요. 다시 시도해 주세요.";
   }
   render();
+}
+function doGcalImport() {
+  if (!gcal.preview) return;
+  let added = 0, skipped = 0;
+  gcal.preview.forEach((ev, i) => {
+    if (!gcal.picked[i]) return;
+    if (gcalIsExcluded(ev.title) || gcalIsDuplicate(ev)) { skipped++; return; }
+    state.events.push(gcalToEvent(ev));
+    added++;
+  });
+  if (added) markDirty();
+  gcal.preview = null; gcal.picked = {};
+  gcal.msg = added + "개 가져왔어요" +
+    (skipped ? ", 이미 있는 " + skipped + "개는 건너뛰었어요." : ".");
+  toast(gcal.msg);
+  sndSuccess();
+  render();
+}
+/* 앱 열 때 + 10분마다 가족 캘린더 자동 동기화(방학 기간).
+ * 실패하면 조용히 무시. 수동 일정과 부모가 바꾼 참여자(memberManual)는 덮지 않음.
+ * 구글에서 사라진 일정은 지우지 않음(안전 우선, 수동 정리). */
+let gcalSyncing = false, gcalSyncTimer = null;
+async function gcalAutoSync() {
+  if (gcalSyncing || localMode || !apiUrl || !familyCode ||
+      typeof document !== "undefined" && document.hidden) return;
+  gcalSyncing = true;
+  try {
+    const rl = await apiPost({ action: "gcalList", code: familyCode });
+    if (!rl.ok) return;
+    const fam = (rl.calendars || []).find(c => c.name === "가족");
+    if (!fam) return;
+    const range = gcalDefaultRange();
+    const r = await fetchGcalEvents([fam.id], range.from, range.to);
+    if (!r.ok) return;
+    let changed = 0;
+    (r.events || []).forEach(ev => {
+      if (gcalIsExcluded(ev.title)) return;
+      const cur = state.events.find(e => e.gcalId && gcalKey(e) === gcalKey(ev));
+      if (cur) {
+        const before = JSON.stringify([cur.title, cur.start, cur.end, cur.allDay,
+          cur.place, cur.note, cur.memberIds]);
+        cur.title = ev.title || cur.title;
+        cur.start = ev.start || ""; cur.end = ev.end || "";
+        cur.allDay = !!ev.allDay;
+        cur.place = ev.place || ""; cur.note = ev.note || "";
+        cur.calendarId = ev.calendarId || cur.calendarId || "";
+        cur.calendarName = ev.calendarName || cur.calendarName || "";
+        if (!cur.memberManual) cur.memberIds = gcalAutoMembers(ev.title);
+        if (JSON.stringify([cur.title, cur.start, cur.end, cur.allDay,
+          cur.place, cur.note, cur.memberIds]) !== before) changed++;
+        return;
+      }
+      if (gcalIsDuplicate(ev)) return; // 같은 수동 일정이 있으면 넣지 않음
+      state.events.push(gcalToEvent(ev));
+      changed++;
+    });
+    LS.set("fvp_gcal_last_sync", new Date().toISOString());
+    if (changed) { markDirty(); render(); }
+  } catch (e) { /* 조용히 무시 */ }
+  finally { gcalSyncing = false; }
+}
+function startGcalAutoSync() {
+  gcalAutoSync();
+  if (gcalSyncTimer || typeof setInterval === "undefined") return;
+  gcalSyncTimer = setInterval(gcalAutoSync, 10 * 60 * 1000);
 }
 
 function shiftMonth(n) {
@@ -1927,6 +2204,7 @@ function buyItem(itemId) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { eventMemberIds, eventMemberLabel, isRecurring, repeatUntil,
-    eventOccursOn, eventsOn, findDuplicateEvents, addDays, daysBetween };
+    eventOccursOn, eventsOn, findDuplicateEvents, addDays, daysBetween,
+    gcalAutoMembers, gcalIsExcluded, gcalWhoLabel, contactLink, maskContact };
 }
 if (typeof document !== "undefined") boot();

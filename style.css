@@ -425,3 +425,66 @@ nav.tabs button:active { transform: translateY(2px) scale(.94); }
   .plan-list { grid-template-columns: repeat(2, 1fr); }
   h1 { font-size: 24px; }
 }
+
+/* ---------- v2.1: 아이 우선 프로필 / 연락처 / 캘린더 미리보기 ---------- */
+#app { max-width: none; }
+.profiles-wrap {
+  max-width: none; width: 100%; flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+}
+.profiles-top {
+  display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap;
+}
+.profiles-top > div:first-child { flex: 1; min-width: 240px; }
+.profiles-top-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.profiles-top-btns .btn { width: auto; margin: 0; }
+.profiles.kids {
+  grid-template-columns: repeat(3, 1fr); flex: 1; min-height: 0;
+  gap: 18px; margin: 14px 0;
+}
+.profile.kid {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 6px; padding: 28px 12px; border-radius: 32px;
+}
+.profile.kid .face { width: 132px; height: 132px; font-size: 64px; margin-bottom: 10px; }
+.profile.kid .name { font-size: 40px; font-weight: 900; }
+.profile.kid .tag { font-size: 18px; }
+.parent-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 12px 0; }
+.contact-strip {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: #fff; border: 2px solid var(--line); border-bottom-width: 4px;
+  border-radius: 16px; padding: 7px 12px; margin: 6px 0 2px;
+}
+.contact-strip .who { display: flex; align-items: center; gap: 6px; font-size: 16px; font-weight: 900; }
+.contact-strip button {
+  border: 2px solid var(--line); border-bottom-width: 4px; background: #fff;
+  border-radius: 12px; padding: 7px 12px; font-size: 15px; font-weight: 900;
+  color: var(--ink); cursor: pointer; font-family: inherit;
+}
+.contact-strip button:active { transform: translateY(2px); }
+.contact-strip button.video { background: #e6f9e0; border-color: var(--green); }
+.contact-strip button.audio { background: #ddf4ff; border-color: var(--blue); }
+.contact-strip button.sms { background: #fff3d6; border-color: var(--yellow-dark); }
+.contact-strip .sep { width: 2px; align-self: stretch; background: var(--line); margin: 0 4px; }
+.quick-phrases { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; }
+.quick-phrases button {
+  border: 2px solid var(--line); border-bottom-width: 4px; background: #fff;
+  border-radius: 16px; padding: 14px 8px; font-size: 16px; font-weight: 900;
+  cursor: pointer; font-family: inherit; color: var(--ink);
+}
+.quick-phrases button:active { transform: translateY(2px); background: var(--soft); }
+.gcal-cal.dup { opacity: .55; }
+.gcal-who { color: var(--blue-dark); font-weight: 900; }
+@media (min-width: 1024px) and (orientation: landscape) {
+  .profiles.kids { grid-template-columns: repeat(3, 1fr); }
+  .profiles-wrap { max-width: none; margin: 0; }
+  .profile.kid .face { width: min(22vh, 170px); height: min(22vh, 170px); font-size: min(11vh, 84px); }
+  .profile.kid .name { font-size: clamp(34px, 5.5vh, 52px); }
+}
+@media (max-width: 640px) {
+  .profiles.kids { grid-template-columns: 1fr; }
+  .profile.kid { padding: 20px 12px; }
+  .profile.kid .face { width: 88px; height: 88px; font-size: 44px; }
+  .profile.kid .name { font-size: 30px; }
+  .parent-pick { grid-template-columns: 1fr 1fr; }
+}
