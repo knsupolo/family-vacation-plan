@@ -392,6 +392,7 @@ function persistLocal() {
 }
 function markDirty() {
   dirty = true;
+  LS.set("fvp_dirty", "1");   // 12/29: 서버에 못 올린 채 닫혀도 다음에 열 때 올리도록 표시
   persistLocal();
   if (localMode || !apiUrl) {
     setSync("local", "이 기기에만 저장 중 (서버 미연결)");
@@ -403,6 +404,7 @@ function markDirty() {
 }
 async function saveToServer() {
   if (saving || !dirty || !apiUrl || localMode) return;
+  if (bgLoading) { clearTimeout(saveTimer); saveTimer = setTimeout(saveToServer, 800); return; }   // 최신본 확인 뒤에 저장
   saving = true;
   try {
     const r = await apiPost({
@@ -411,7 +413,7 @@ async function saveToServer() {
     });
     if (r.ok) {
       serverVersion = r.version;
-      dirty = false;
+      dirty = false; LS.del("fvp_dirty");
       persistLocal();
       const now = new Date();
       setSync("ok", "서버에 저장됨 " +
@@ -420,7 +422,7 @@ async function saveToServer() {
     } else if (r.error === "conflict") {
       serverVersion = r.version;
       if (r.state) state = normalizeState(r.state);
-      dirty = false;
+      dirty = false; LS.del("fvp_dirty");
       persistLocal();
       setSync("bad", "다른 가족이 먼저 저장해서 최신 기록을 불러왔어요");
       toast("다른 가족이 먼저 저장했어요. 최신 기록을 불러왔으니 방금 변경은 다시 해주세요.");
@@ -468,8 +470,35 @@ function normalizeState(s) {
 let bootStage = "loading"; // loading|setupApi|initCode|enterCode|profiles|app
 let bootError = "";
 
+let bgLoading = false;
 async function boot() {
   render();
+  // 12/29 빠르게 열기: 가족 코드와 지난 기록이 이 기기에 있으면 서버를 기다리지 않고 바로 열고,
+  // 뒤에서 최신본을 받아요 (status·load 왕복 2번 기다림 → 0번). 최신본 받기 전에 바꾼 건 확인 뒤 저장.
+  if (!localMode && apiUrl && familyCode && LS.get("fvp_state")) {
+    try { state = normalizeState(JSON.parse(LS.get("fvp_state"))); } catch (e) {}
+    serverVersion = Number(LS.get("fvp_version") || 0);
+    dirty = LS.get("fvp_dirty") === "1";
+    bgLoading = true;
+    setSync("idle", "최신 기록 확인 중…");
+    bootStage = "profiles"; render();
+    apiPost({ action: "load", code: familyCode }).then(r => {
+      bgLoading = false;
+      if (r.ok) {
+        if (r.version !== serverVersion) {
+          if (dirty) toast("다른 가족이 바꾼 최신 기록을 받았어요. 방금 바꾼 건 다시 해주세요.");
+          state = normalizeState(r.state); serverVersion = r.version; dirty = false; LS.del("fvp_dirty"); persistLocal(); render();
+        }
+        setSync("ok", "서버와 연결됨 · 최신 기록");
+        if (dirty) saveToServer();
+      } else if (r.error === "bad_code") {
+        LS.del("fvp_code"); familyCode = "";
+        bootError = "가족 코드가 맞지 않아요. 다시 입력해 주세요.";
+        bootStage = "enterCode"; modal = { type: "code", mode: "enter" }; render();
+      } else setSync("bad", "최신 기록을 못 받았어요 — 이 기기의 마지막 기록으로 열었어요");
+    }).catch(() => { bgLoading = false; setSync("bad", "서버 연결 실패 — 이 기기의 마지막 기록으로 열었어요"); });
+    return;
+  }
   if (localMode) {
     const saved = LS.get("fvp_state");
     if (saved) { try { state = normalizeState(JSON.parse(saved)); } catch (e) {} }
@@ -503,7 +532,7 @@ async function loadFromServer() {
   if (r.ok) {
     serverVersion = r.version;
     state = normalizeState(r.state);
-    dirty = false;
+    dirty = false; LS.del("fvp_dirty");
     persistLocal();
     setSync("ok", "서버와 연결됨 · 최신 기록 불러옴");
     bootStage = "profiles"; render();
