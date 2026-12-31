@@ -428,7 +428,7 @@ async function saveToServer() {
       toast("다른 가족이 먼저 저장했어요. 최신 기록을 불러왔으니 방금 변경은 다시 해주세요.");
       render();
     } else if (r.error === "bad_code") {
-      setSync("bad", "가족 코드가 맞지 않아 서버 저장 실패");
+      setSync("bad", "입장이 끝나 서버 저장 실패 — 비밀번호로 다시 들어와 주세요");
     } else {
       setSync("bad", "서버 저장 실패 — 이 기기에만 저장됨");
     }
@@ -493,7 +493,7 @@ async function boot() {
         if (dirty) saveToServer();
       } else if (r.error === "bad_code") {
         LS.del("fvp_code"); familyCode = "";
-        bootError = "가족 코드가 맞지 않아요. 다시 입력해 주세요.";
+        bootError = "다시 들어와 주세요. 가족 앱과 같은 비밀번호를 넣어 주세요.";
         bootStage = "enterCode"; modal = { type: "code", mode: "enter" }; render();
       } else setSync("bad", "최신 기록을 못 받았어요 — 이 기기의 마지막 기록으로 열었어요");
     }).catch(() => { bgLoading = false; setSync("bad", "서버 연결 실패 — 이 기기의 마지막 기록으로 열었어요"); });
@@ -510,6 +510,7 @@ async function boot() {
     const st = await apiGet("status");
     if (!st.ok) throw new Error("status");
     if (!st.initialized) { bootStage = "initCode"; modal = { type: "code", mode: "init" }; render(); return; }
+    if (!familyCode && await trySilentVac()) { await loadFromServer(); return; }   // 12-31 다른 가족 앱에 들어와 있으면 비밀번호 없이
     if (!familyCode) { bootStage = "enterCode"; modal = { type: "code", mode: "enter" }; render(); return; }
     await loadFromServer();
   } catch (e) {
@@ -527,6 +528,18 @@ async function boot() {
     }
   }
 }
+// 12-31 이 기기에서 다른 가족 앱에 들어와 있으면 비밀번호 없이 입장권 받기
+async function trySilentVac() {
+  try {
+    if (!window.FamSSO || apiUrl !== DEFAULT_API_URL) return false;
+    const t = await FamSSO.silent("vac");
+    if (!t || !t.vac) return false;
+    const r = await apiPost({ action: "ssoLogin", ticket: t.vac });
+    if (!r || !r.ok || !r.code) return false;
+    familyCode = r.code; LS.set("fvp_code", r.code);
+    return true;
+  } catch (e) { return false; }
+}
 async function loadFromServer() {
   const r = await apiPost({ action: "load", code: familyCode });
   if (r.ok) {
@@ -538,7 +551,7 @@ async function loadFromServer() {
     bootStage = "profiles"; render();
   } else if (r.error === "bad_code") {
     LS.del("fvp_code"); familyCode = "";
-    bootError = "가족 코드가 맞지 않아요. 다시 입력해 주세요.";
+    bootError = "다시 들어와 주세요. 가족 앱과 같은 비밀번호를 넣어 주세요.";
     bootStage = "enterCode"; modal = { type: "code", mode: "enter" }; render();
   } else {
     bootError = "기록을 불러오지 못했어요.";
@@ -554,7 +567,7 @@ function shareUrl() {
 }
 async function shareApp() {
   const url = shareUrl();
-  const text = "우리 가족 방학 계획표예요. 링크를 열고 가족 코드를 입력한 뒤 자기 프로필로 들어가세요.";
+  const text = "우리 가족 방학 계획표예요. 링크를 열고 가족 앱과 같은 비밀번호를 넣은 뒤 자기 프로필로 들어가세요.";
   if (navigator.share) {
     try { await navigator.share({ title: "우리 가족 방학 계획표", text, url }); return; }
     catch (e) { if (e && e.name === "AbortError") return; }
@@ -589,7 +602,7 @@ function modalHtml() {
     <button class="btn ghost" id="modalCancel">취소</button>`;
   else if (modal.type === "share") inner = `
     <h2>📤 공유 링크</h2>
-    <p class="muted">아래 링크를 복사해서 가족에게 보내세요. 가족 코드는 따로 알려주세요.</p>
+    <p class="muted">아래 링크를 복사해서 가족에게 보내세요. 비밀번호는 가족 앱과 같아요.</p>
     <input id="shareLinkInput" readonly value="${esc(modal.url)}" autocomplete="off">
     <button class="btn ghost" id="modalCancel">닫기</button>`;
   else if (modal.type === "eval") inner = evalModalHtml();
@@ -699,8 +712,8 @@ function viewInitCode() {
   return `
   <div class="hero">
     <h1>🌴 우리 가족 방학 계획표</h1>
-    <p class="sub">처음 한 번, 아빠가 가족 코드를 정해 주세요.</p>
-    <button class="btn big" id="openCodeModal">가족 코드 정하기</button>
+    <p class="sub">처음 한 번, 아빠가 비밀번호를 정해 주세요.</p>
+    <button class="btn big" id="openCodeModal">비밀번호 정하기</button>
     <div class="version">${APP_VERSION}</div>
   </div>`;
 }
@@ -708,8 +721,8 @@ function viewEnterCode() {
   return `
   <div class="hero">
     <h1>🌴 우리 가족 방학 계획표</h1>
-    <p class="sub">가족 코드를 입력하면 들어갈 수 있어요.</p>
-    <button class="btn big" id="openCodeModal">가족 코드 입력하기</button>
+    <p class="sub">가족 앱과 같은 비밀번호를 넣으면 들어갈 수 있어요.</p>
+    <button class="btn big" id="openCodeModal">비밀번호 넣기</button>
     <div class="version">${APP_VERSION}</div>
   </div>`;
 }
@@ -718,12 +731,12 @@ function viewEnterCode() {
 function codeModalHtml() {
   const init = modal.mode === "init";
   return `
-  <h2>${init ? "가족 코드 정하기" : "가족 코드 입력"}</h2>
+  <h2>${init ? "비밀번호 정하기" : "비밀번호"}</h2>
   <p class="muted">${init
     ? "가족은 이 코드를 입력해야 들어올 수 있어요. 코드는 서버에 해시로만 저장돼요."
-    : "한 번 입력하면 이 기기에 저장돼요."}</p>
+    : "가족 앱과 같은 비밀번호예요. 한 번 넣으면 이 기기에서 계속 열려요. 비밀번호는 논술홈런·공부방 어른 메뉴에서 바꿔요."}</p>
   ${bootError ? `<div class="notice red">${esc(bootError)}</div>` : ""}
-  <label>가족 코드 ${init ? "(4자 이상)" : ""}</label>
+  <label>${init ? "가족 코드 (4자 이상)" : "비밀번호"}</label>
   <input id="code1" class="masked-input" type="text" autocomplete="off"
     autocapitalize="none" autocorrect="off" spellcheck="false"
     name="fvp-family-code" data-lpignore="true" placeholder="${init ? "예: 우리집2026" : ""}">
@@ -768,7 +781,7 @@ function viewProfiles() {
     ${roleBannerHtml()}
     <div class="profiles kids">${cards}</div>
     <p class="muted center">링크를 받은 가족은 자기 폰에서 각자 일정을 입력할 수 있어요.
-      (가족 코드는 링크에 들어 있지 않으니 따로 알려주세요) · ${APP_VERSION}</p>
+      (비밀번호는 가족 앱과 같아요) · ${APP_VERSION}</p>
   </div>`;
 }
 function parentPickHtml() {
@@ -1704,15 +1717,20 @@ function bindCodeModal() {
         toast("가족 코드를 정했어요. 이제 공유 버튼으로 가족에게 링크를 보내세요.");
         modal = null; bootStage = "profiles"; render();
       } else if (r.error === "already_initialized") {
-        bootError = "이미 가족 코드가 정해져 있어요. 그 코드를 입력해 주세요.";
+        bootError = "이미 비밀번호가 정해져 있어요. 그 비밀번호를 넣어 주세요.";
         bootStage = "enterCode"; modal = { type: "code", mode: "enter" }; render();
       } else toast("설정에 실패했어요. 다시 시도해 주세요.");
     } catch (e) { toast("서버 연결에 실패했어요."); }
   });
-  on("#doEnterCode", "click", async () => {
-    const code = $("#code1").value.trim();
-    if (!code) { toast("가족 코드를 입력해 주세요."); return; }
-    familyCode = code; LS.set("fvp_code", code);
+  on("#doEnterCode", "click", async () => {   // 12-31 가족 앱과 같은 비밀번호 → 가족앱 서버 통행증 → 이 앱 입장권('sso:…')
+    const pw = $("#code1").value;
+    if (!pw) { toast("비밀번호를 넣어 주세요."); return; }
+    try {
+      const tickets = await FamSSO.withPassword("vac", pw, true);
+      const r = await apiPost({ action: "ssoLogin", ticket: tickets.vac });
+      if (!r || !r.ok || !r.code) throw new Error((r && r.error) || "들어가지 못했어요. 다시 해 주세요.");
+      familyCode = r.code; LS.set("fvp_code", r.code);
+    } catch (e) { bootError = e.message || "비밀번호를 확인하지 못했어요."; sndError(); render(); return; }
     bootError = ""; modal = null; bootStage = "loading"; render();
     try { await loadFromServer(); }
     catch (e) {
@@ -2179,7 +2197,7 @@ function gcalFailMsg(r) {
   if (!r) return "서버 연결에 실패했어요. 다시 시도해 주세요.";
   if (r.error === "unknown_action")
     return "백엔드가 아직 옛 버전이에요. 아빠가 Code.gs를 새 버전으로 재배포해야 해요.";
-  if (r.error === "bad_code") return "가족 코드가 맞지 않아요.";
+  if (r.error === "bad_code") return "입장이 끝났어요. 비밀번호로 다시 들어와 주세요.";
   if (r.error === "calendar_permission") return GCAL_PERMISSION_MSG;
   return "구글캘린더 불러오기 실패: " + (r.message || r.error || "알 수 없는 오류");
 }
